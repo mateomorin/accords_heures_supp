@@ -198,7 +198,6 @@ def build_context(
     parts: list[dict[str, Any]],
     anchor_ids: list[str],
     selected_ids: list[str],
-    similarity_ids: list[str],
     sibling_scores: dict[str, float],
     *,
     max_siblings: int,
@@ -235,14 +234,6 @@ def build_context(
     selected = sorted(
         {sid for sid in selected_ids if sid in by_id and sid not in anchors}, key=order.get
     )
-    similar = sorted(
-        {
-            sid
-            for sid in similarity_ids
-            if sid in by_id and sid not in anchors and sid not in selected
-        },
-        key=order.get,
-    )
 
     chosen: set[str] = set(anchors)
     after_anchors = set(chosen)
@@ -269,20 +260,15 @@ def build_context(
         chosen.update(siblings[:max_siblings])
     after_siblings = set(chosen)
 
-    chosen.update(similar)
-    after_similarity = set(chosen)
-
     rendered = "\n\n".join(blocks[section_id] for section_id in sorted(chosen, key=order.get))
     info = {
         "n_anchor_parts": len(after_anchors),
         "n_selected_parts": len(after_selected) - len(after_anchors),
         "n_sibling_parts": len(after_siblings) - len(after_selected),
-        "n_similarity_parts": len(after_similarity) - len(after_siblings),
-        "n_context_parts": len(after_similarity),
+        "n_context_parts": len(after_siblings),
         "n_anchor_chars": sum(sizes[sid] for sid in after_anchors),
         "n_selected_chars": sum(sizes[sid] for sid in after_selected - after_anchors),
         "n_sibling_chars": sum(sizes[sid] for sid in after_siblings - after_selected),
-        "n_similarity_chars": sum(sizes[sid] for sid in after_similarity - after_siblings),
         "context_chars": len(rendered),
     }
     return rendered, info

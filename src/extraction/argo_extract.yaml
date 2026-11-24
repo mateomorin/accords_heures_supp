@@ -22,7 +22,9 @@ spec:
                   value: "{{item}}"
                 - name: concurrency
                   value: "5"
-            withItems: [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+                - name: llm_model
+                  value: gemma4-26b-moe
+            withItems: [2021, 2022, 2023, 2024, 2025]
 
     - name: extract-cpu
       inputs:
@@ -30,6 +32,7 @@ spec:
           - name: type
           - name: year
           - name: concurrency
+          - name: llm_model
       retryStrategy:
         limit: 3
         retryPolicy: "Always"
@@ -50,7 +53,8 @@ spec:
           uv run src/extraction/main.py \
             args.type={{inputs.parameters.type}} \
             args.year={{inputs.parameters.year}} \
-            args.concurrency={{inputs.parameters.concurrency}}
+            args.concurrency={{inputs.parameters.concurrency}} \
+            llm.llm_model={{inputs.parameters.llm_model}}
         resources:
           limits:
             cpu: "2000m"

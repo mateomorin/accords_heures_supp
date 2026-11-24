@@ -227,15 +227,6 @@ async def structured_context(
         sid for sid in (selection.section_ids if selection else []) if sid in known
     ][:max_sections]
 
-    similarity_ids = await similarity_section_ids(
-        vector_store=vector_store,
-        ref_key=ref_key,
-        ref_value=ref_value,
-        queries=queries,
-        top_k=retrieval.similarity_top_k,
-    )
-    similarity_ids = similarity_ids[: retrieval.max_similarity_parts]
-
     # Sibling candidates are ranked by their similarity to the majoration query; a part
     # is split into one to a few chunks, hence the margin on the number of hits.
     sibling_scores = await section_scores(
@@ -250,7 +241,6 @@ async def structured_context(
         parts,
         anchor_ids=anchor_ids,
         selected_ids=selected_ids,
-        similarity_ids=similarity_ids,
         sibling_scores=sibling_scores,
         max_siblings=retrieval.max_siblings,
         max_sibling_chars=retrieval.max_sibling_chars,

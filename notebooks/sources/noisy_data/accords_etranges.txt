@@ -9,3 +9,5 @@ T07824062295: "quotas d'heures", confusion entre entreprises et salariés on dir
 T00423001229: 14511 heures pour le contingent de l'accord de branche au lieu de 145
 T04922007015: Deux contingents différents, dont un barré une fois sur deux
 T07422005892: c'est presque pas du français, deux contingents mentionnés
+T05718000415: Cite l'article L.3121-33 du Code du travail pour dire majoration à 25%, ce qui laisse sous-entendre que c'est l'article qui définit ça alors que non. Les majorations par défaut sont dans L.3121-36.
+ 
