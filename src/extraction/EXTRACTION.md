@@ -133,8 +133,22 @@ Each processed reference produces one row with:
 - `anneeSignature`: the year,
 - `erreur`: `None` on success, otherwise the error representation,
 - `context_chars`: size of the context sent to the LLM,
-- plus the retrieval columns (`n_chunks` in `similarity` mode; `mode`, `anchor_source`, `n_parts`, `n_anchor_parts`, `n_selected_parts`, `n_sibling_parts`, `n_similarity_parts`, `n_context_parts`, `n_outline_chars` in `structured` mode),
+- plus the retrieval columns (`n_chunks` in `similarity` mode; `mode`, `anchor_source`, `n_parts`, `n_anchor_parts`, `n_selected_parts`, `n_sibling_parts`, `n_context_parts`, `n_outline_chars` in `structured` mode),
 - plus the fields of the selected structured-output model.
+
+## Post-processing
+
+Because the LLM is asked to retrieve every mention of premiums, it tends to add a lot of unnecessary mentions (especially reminders in the text). Small rules to remember to remove unnecessary data:
+
+1. `nature` and `population_concernee` is the same for 2 mentions but 1 mention has empty `palier` → remove the mention
+2. `nature=regle_conventionnelle` and all numerical fields in a `palier` are null → remove the palier
+3. `population_concernee` is the same but `nature` is different → merge with `nature=rappel` if `palier` represents the default premiums.
+
+Also, keep in mind the usual volume for working time so that `periode_decompte` is valid:
+
+- **legal hours**: ~35h/week, ~151.67h/month, ~1607h/year
+- **overtime**: overtime itself should be less than ~13h/week, ~50h/month, ~600h/year
+- **total hours**: total hours should be less than ~48h/week, ~200h/month, ~2200h/year
 
 ## Running the main script
 
