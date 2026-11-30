@@ -143,6 +143,7 @@ Because the LLM is asked to retrieve every mention of premiums, it tends to add 
 1. `nature` and `population_concernee` is the same for 2 mentions but 1 mention has empty `palier` → remove the mention
 2. `nature=regle_conventionnelle` and all numerical fields in a `palier` are null → remove the palier
 3. `population_concernee` is the same but `nature` is different → merge with `nature=rappel` if `palier` represents the default premiums.
+4. Remove mentions that are talking about weekend working days that are not premiums. 
 
 Also, keep in mind the usual volume for working time so that `periode_decompte` is valid:
 

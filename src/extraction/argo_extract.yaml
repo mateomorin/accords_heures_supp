@@ -21,10 +21,10 @@ spec:
                 - name: year
                   value: "{{item}}"
                 - name: concurrency
-                  value: "5"
+                  value: "3"
                 - name: llm_model
                   value: gemma4-26b-moe
-            withItems: [2021, 2022, 2023, 2024, 2025]
+            withItems: [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
 
     - name: extract-cpu
       inputs:
