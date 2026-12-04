@@ -68,7 +68,7 @@ Pour chaque palier, remplie soit les numéros d'heures (rangs), soit les quantit
 
 2. **Les Volumes d'heures (`volume_heures_debut` / `volume_heures_fin`) :**
    - **Usage :** À utiliser comme alternative au rang lorsque le décompte s'exprime en quantité cumulée d'heures supplémentaires.
-   - *Exemple : Si le palier concerne les 8 première heures supplémentiares, il faut `rang_debut=1` et `rang_fin=8`.* 
+   - *Exemple : Si le palier concerne les 8 première heures supplémentiares, il faut `volume_heures_debut=1` et `volume_heures_fin=8`.* 
    - **Règle de complétion :**
       - "Les X premières heures" $\rightarrow$ `volume_heures_debut =  1`, `volume_heures_fin = X`.
       - "De X à la Y heures" $\rightarrow$ `volume_heures_debut = X`, `volume_heures_fin = Y`.
