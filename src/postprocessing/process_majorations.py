@@ -1,0 +1,300 @@
+"""
+Deterministic post-processing of the extracted overtime premium mentions.
+
+The cleaning reproduces the notebook work up to the period normalisation of the
+triggering threshold, then keeps documents without any extracted mention as a
+dedicated nature.
+"""
+
+import config
+import numpy as np
+import pandas as pd
+
+NO_MENTION_NATURE = "aucune_mention"
+MANUAL_PERIOD = "a_reclasser_manuellement"
+
+INFORMATIVE_COLS = [
+    "rang_debut",
+    "rang_fin",
+    "volume_heures_debut",
+    "volume_heures_fin",
+    "taux_valeur",
+]
+
+PATTERN_DAY_OFF = (
+    r"(?i)\b(?:week-?ends?|fins?\s+de\s+semaine|jours?\s+fériés?|samedis?|dimanches?)\b"
+)
+PATTERN_OVERTIME = (
+    r"(?i)\b(?:heures?\s+supp?(?:l[ée]mentaires?)?|h\.?\s*supp?\.?|hs|"
+    r"temps\s+supp?(?:l[ée]mentaire)?)\b"
+)
+PATTERN_COMPLEMENTARY = (
+    r"(?i)\b(?:heures?\s+comp?(?:l[ée]mentaires?)?|h\.?\s*comp?\.?|hs|"
+    r"temps\s+comp?(?:l[ée]mentaire)?)\b"
+)
+PATTERN_REPOS = r"(?i)repos"
+PATTERN_REBUY = (
+    r"(?i)\b(?:rachats?\s+(?:de\s+|d['’])?(?:jours?(?:\s+de\s+(?:repos|cong[ée]s?))?|rtt|"
+    r"cong[ée]s?|cet|r[ée]cup(?:[ée]ration)?s?)|rachet(?:er|[ée]e?s?)\s+(?:des\s+|les\s+|mes\s+|"
+    r"ses\s+|leurs\s+|un\s+|une\s+)?(?:jours?(?:\s+de\s+(?:repos|cong[ée]s?))?|rtt|"
+    r"cong[ée]s?|cet|r[ée]cup(?:[ée]ration)?s?)|(?:jours?(?:\s+de\s+(?:repos|"
+    r"cong[ée]s?))?|rtt|cong[ée]s?|cet|r[ée]cup(?:[ée]ration)?s?)\s+(?:rachet[ée]e?s?|"
+    r"(?:sont|ont\s+[ée]t[ée]|seront|peuvent\s+[ée]triche)?\s*rachet[ée]e?s?|"
+    r"(?:ainsi\s+|bien\s+|finalement\s+)?rachet[ée]e?s?))\b"
+)
+PATTERN_SPECIAL_HOURS = (
+    r"(?i)\b(?:nuit|après\s+\d{1,2}h|soir|weekend|dimanche|férié|samedi|"
+    r"travail\s+de\s+nuit|horaires?\s+décalés?|travail\s+nocturne|prime\s+de\s+nuit)\b"
+)
+
+
+def _contains(series: pd.Series, pattern: str) -> pd.Series:
+    return series.fillna("").str.contains(pattern, regex=True)
+
+
+def _period_from_threshold(value: float) -> str | float:
+    """Classify a threshold expressed in worked hours per period."""
+    if pd.isna(value):
+        return np.nan
+    if value < 35:
+        return "ATTENTION: moins de 35h"
+    if value <= 48:
+        return "hebdomadaire"
+    if value <= 200:
+        return "mensuel"
+    if value <= 800:
+        return "trimestriel"
+    if value <= 2200:
+        return "annuel"
+    return "ATTENTION: plus de 2200h"
+
+
+def load_year(year: int) -> pd.DataFrame:
+    """Load the extracted mentions of one year and drop failed extractions."""
+    shard_dir = f"{config.RAW_DIR}/year={year}/shards"
+    shards = [path for path in sorted(config.fs.ls(shard_dir)) if path.endswith(".parquet")]
+    raw = pd.concat(pd.read_parquet(path, filesystem=config.fs) for path in shards)
+    return raw[raw["erreur"].isna()].reset_index(drop=True)
+
+
+def split_mentions(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split the mention lists and isolate the documents without any mention."""
+    mentions = raw[["reference", "mentions"]].explode("mentions")
+    empty = mentions["mentions"].isna()
+    no_mention = mentions.loc[empty, ["reference"]].copy()
+    no_mention["nature"] = NO_MENTION_NATURE
+
+    mentions = mentions[~empty].reset_index(drop=True)
+    df = pd.concat(
+        [mentions.drop(columns=["mentions"]), pd.json_normalize(mentions["mentions"])],
+        axis=1,
+    )
+    return df, no_mention
+
+
+def drop_undetailed_duplicates(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop mentions without tiers when the same reference has a detailed one."""
+    same_kind = ["reference", "nature", "population_concernee"]
+    duplicated = df[df[same_kind].duplicated(keep=False)]
+    refs_with_tiers = duplicated[duplicated["paliers"].apply(len) >= 1]["reference"]
+    empty_twins = duplicated[
+        duplicated["reference"].isin(refs_with_tiers) & (duplicated["paliers"].apply(len) == 0)
+    ].index
+    return df.drop(index=empty_twins)
+
+
+def drop_day_off_rules(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop day-off rules that never mention overtime."""
+    day_off = df[_contains(df["citation_exacte"], PATTERN_DAY_OFF)]
+    without_overtime = day_off[~_contains(day_off["citation_exacte"], PATTERN_OVERTIME)].index
+    return df.drop(index=without_overtime)
+
+
+def split_tiers(df: pd.DataFrame) -> pd.DataFrame:
+    """Split the tier lists, one row per tier."""
+    tiers = df.explode("paliers")
+    return pd.concat(
+        [tiers.drop(columns=["paliers"]), pd.json_normalize(tiers["paliers"])],
+        axis=1,
+    ).reset_index(drop=True)
+
+
+def drop_uninformative_rules(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop new rules that carry no value at all."""
+    new_rules = df[df["nature"] == "regle_conventionnelle"]
+    empty_rules = new_rules[new_rules[INFORMATIVE_COLS].isna().all(axis=1)].index
+    return df.drop(index=empty_rules).reset_index(drop=True)
+
+
+def drop_redundant_reminders(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop reminders that only repeat the legal default rules of the same text."""
+    default_rule_1 = (
+        (df["volume_heures_debut"] == 1)
+        & (df["volume_heures_fin"] == 8)
+        & (df["taux_valeur"] == 25)
+    )
+    default_rule_2 = (
+        (df["volume_heures_debut"] == 9)
+        & df["volume_heures_fin"].isna()
+        & (df["taux_valeur"] == 50)
+    )
+    old_and_new = df.groupby(["reference", "population_concernee"]).filter(
+        lambda group: {"rappel", "regle_conventionnelle"}.issubset(group["nature"].unique())
+    )
+    old_and_new = old_and_new.assign(
+        is_default_1=default_rule_1.reindex(old_and_new.index),
+        is_default_2=default_rule_2.reindex(old_and_new.index),
+    )
+    mixed = old_and_new.groupby(["reference", "population_concernee"]).filter(
+        lambda group: group["is_default_1"].any() and group["is_default_2"].any()
+    )
+    redundant = mixed[mixed["nature"] == "rappel"].index
+    relabelled = mixed[
+        (mixed["nature"] == "regle_conventionnelle")
+        & (mixed["is_default_1"] | mixed["is_default_2"])
+    ].index
+    df.loc[relabelled, "nature"] = "rappel"
+    return df.drop(index=redundant).reset_index(drop=True)
+
+
+def resolve_undetermined(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep undetermined mentions only when they carry values and speak of overtime."""
+    undetermined = df[df["nature"] == "indeterminee"]
+    with_values = undetermined[undetermined[INFORMATIVE_COLS].notna().any(axis=1)]
+    without_values = undetermined[undetermined[INFORMATIVE_COLS].isna().all(axis=1)]
+    special_hours_only = with_values[
+        ~_contains(with_values["citation_exacte"], PATTERN_OVERTIME)
+        & _contains(with_values["citation_exacte"], PATTERN_SPECIAL_HOURS)
+    ]
+    df = df.drop(index=without_values.index)
+    df = df.drop(index=special_hours_only.index)
+    kept = with_values.index.difference(special_hours_only.index)
+    df.loc[kept, "nature"] = "regle_conventionnelle"
+    return df
+
+
+def drop_value_less_day_rules(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop value-less rules about days off or bought-back days."""
+    fixations = df[df["nature"] == "regle_conventionnelle"]
+    no_threshold = fixations[
+        fixations[["rang_debut", "rang_fin", "volume_heures_debut", "volume_heures_fin"]]
+        .isna()
+        .all(axis=1)
+        & (fixations["application_globale"] == False)  # noqa: E712
+    ]
+    days_off = no_threshold[
+        (
+            _contains(no_threshold["citation_exacte"], PATTERN_REPOS)
+            | _contains(no_threshold["citation_exacte"], PATTERN_DAY_OFF)
+        )
+        & ~_contains(no_threshold["citation_exacte"], PATTERN_OVERTIME)
+    ].index
+    bought_back = no_threshold[_contains(no_threshold["citation_exacte"], PATTERN_REBUY)].index
+    return df.drop(index=days_off.union(bought_back))
+
+
+def drop_special_hours_mentions(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop mentions about special hours that never speak of overtime."""
+    special_hours = df[
+        _contains(df["citation_exacte"], PATTERN_SPECIAL_HOURS)
+        & ~_contains(df["citation_exacte"], PATTERN_OVERTIME)
+    ].index
+    return df.drop(index=special_hours).reset_index(drop=True)
+
+
+def add_period_seuil(df: pd.DataFrame) -> pd.DataFrame:
+    """Classify the triggering threshold period and resolve its edge cases."""
+    fixations = df[df["nature"] == "regle_conventionnelle"].copy()
+    fixations["periode_seuil"] = [
+        _period_from_threshold(value) for value in fixations["seuil_declenchement"]
+    ]
+
+    # Thresholds under 35h: part-time, daily hours or an unstated period
+    attention = fixations[fixations["periode_seuil"] == "ATTENTION: moins de 35h"]
+    complementary = attention[_contains(attention["citation_exacte"], PATTERN_COMPLEMENTARY)].index
+    daily = attention[
+        attention["periode_decompte"].isna() & (attention["seuil_declenchement"] <= 23)
+    ].index
+    dropped = complementary.union(daily)
+    fixations = fixations.drop(index=dropped)
+    df = df.drop(index=dropped)
+
+    attention = fixations[fixations["periode_seuil"] == "ATTENTION: moins de 35h"]
+    no_account_period = attention[attention["periode_decompte"].isna()].index
+    fixations.loc[no_account_period, "periode_seuil"] = "hebdomadaire"
+    with_account_period = attention[attention["periode_decompte"].notna()].index
+    fixations.loc[with_account_period, "periode_seuil"] = fixations.loc[
+        with_account_period, "periode_decompte"
+    ].astype(object)
+
+    # Thresholds between 200h and 800h: day rates, annual quotas, real quarters
+    quarterly = fixations["periode_seuil"] == "trimestriel"
+    daily_rate = (
+        _contains(fixations["citation_exacte"], r"(?i)jour")
+        & fixations["seuil_declenchement"].between(200, 235)
+        & ~_contains(fixations["condition_particuliere"], r"(?i)contingent")
+    )
+    day_rates = fixations[quarterly & daily_rate].index
+    fixations = fixations.drop(index=day_rates)
+    df = df.drop(index=day_rates)
+
+    quarterly = fixations["periode_seuil"] == "trimestriel"
+    quota = _contains(fixations["condition_particuliere"], r"(?i)contingent") | (
+        fixations["periode_decompte"] == "annuel"
+    )
+    quotas = fixations[
+        quarterly & ~daily_rate.reindex(fixations.index, fill_value=False) & quota
+    ].index
+    fixations.loc[quotas, "periode_seuil"] = "contingent_annuel"
+
+    quarterly = fixations["periode_seuil"] == "trimestriel"
+    above_quarter = fixations["seuil_declenchement"] > 400
+    manual = fixations[quarterly & ~above_quarter].index
+    fixations.loc[manual, "periode_seuil"] = MANUAL_PERIOD
+
+    # Thresholds between 900h and 1000h: 26-week reference period
+    semester = fixations["seuil_declenchement"].between(900, 1000) & _contains(
+        fixations["citation_exacte"], r"(?i)26\s*semaines"
+    )
+    fixations.loc[semester, "periode_seuil"] = "semestriel"
+    unknown_semester = fixations["seuil_declenchement"].between(900, 1000) & ~semester
+    fixations.loc[unknown_semester, "periode_seuil"] = MANUAL_PERIOD
+
+    df["periode_seuil"] = pd.Series(np.nan, index=df.index, dtype=object)
+    df.loc[fixations.index, "periode_seuil"] = fixations["periode_seuil"]
+    return df
+
+
+def process_year(year: int) -> pd.DataFrame:
+    """Run the full post-processing for one year."""
+    raw = load_year(year)
+    df, no_mention = split_mentions(raw)
+    df = drop_undetailed_duplicates(df)
+    df = drop_day_off_rules(df)
+    df = split_tiers(df)
+    df = drop_uninformative_rules(df)
+    df = drop_redundant_reminders(df)
+    df = resolve_undetermined(df)
+    df = drop_value_less_day_rules(df)
+    df = drop_special_hours_mentions(df)
+    df = add_period_seuil(df)
+    result = pd.concat([df, no_mention], ignore_index=True)
+    return result.sort_values("reference", kind="stable").reset_index(drop=True)
+
+
+def describe(df: pd.DataFrame) -> str:
+    """Build a compact description of a processed year."""
+    lines = [
+        f"rows: {len(df)}",
+        f"references: {df['reference'].nunique()}",
+        "",
+        "nature:",
+        df["nature"].value_counts(dropna=False).to_string(),
+        "",
+        "periode_seuil:",
+        df["periode_seuil"].value_counts(dropna=False).to_string(),
+        "",
+        "missing values (share of rows):",
+        (df.isna().mean().mul(100).round(1).to_string()),
+    ]
+    return "\n".join(lines)
