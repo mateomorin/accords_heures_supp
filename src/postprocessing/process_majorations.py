@@ -6,6 +6,8 @@ triggering threshold, then keeps documents without any extracted mention as a
 dedicated nature.
 """
 
+import re
+
 import config
 import numpy as np
 import pandas as pd
@@ -45,6 +47,12 @@ PATTERN_REBUY = (
 PATTERN_SPECIAL_HOURS = (
     r"(?i)\b(?:nuit|après\s+\d{1,2}h|soir|weekend|dimanche|férié|samedi|"
     r"travail\s+de\s+nuit|horaires?\s+décalés?|travail\s+nocturne|prime\s+de\s+nuit)\b"
+)
+PATTERN_COPY_VOLUME = (
+    r"(?i)(?:contingent|"
+    r"\d+\s*(?:premi[eè]res?|[eè]re|[eè]me|i[eè]me)?\s*heures?\s+suppl[ée]mentaires?|"
+    r"heures?\s+suppl[ée]mentaires?\s+(?:\w+\s+){0,4}au-del[àa]\s+de\s+\d+\s+heures?\b|"
+    r"au-del[àa]\s+des?\s+\d+\s+heures?\s+ci-dessus)"
 )
 
 
@@ -202,6 +210,225 @@ def drop_special_hours_mentions(df: pd.DataFrame) -> pd.DataFrame:
     return df.drop(index=special_hours).reset_index(drop=True)
 
 
+def _period_from_work_hours(value: float) -> str | None:
+    """Return the high-confidence period of a worked-hours count."""
+    if pd.isna(value):
+        return None
+    if 15 <= value <= 48:
+        return "hebdomadaire"
+    if 120 <= value <= 208:
+        return "mensuel"
+    if 800 <= value <= 1248:
+        return "semestriel"
+    if value >= 1400:
+        return "annuel"
+    return None
+
+
+def _normalise_citation(text: str) -> str:
+    """Remove the spaces used as thousands separators in hour counts."""
+    text = text.replace("\u00a0", " ").replace("\u202f", " ")
+    return re.sub(r"(?<=\d)\s+(?=\d)", "", text)
+
+
+def _contiguous_chain(df: pd.DataFrame, origins: pd.Series) -> pd.Series:
+    """Detect tiers linked by contiguity to a tier starting at a given base."""
+    group_keys = ["reference", "citation_exacte"]
+    ends = df.loc[df["rang_fin"].notna(), group_keys + ["rang_fin"]]
+    end_keys = set(ends.itertuples(index=False, name=None))
+    linked = pd.Series(
+        [
+            pd.notna(start) and (reference, citation, start - 1) in end_keys
+            for reference, citation, start in zip(
+                df["reference"], df["citation_exacte"], df["rang_debut"], strict=True
+            )
+        ],
+        index=df.index,
+    )
+    has_origin = origins.groupby([df["reference"], df["citation_exacte"]]).transform("any")
+    return origins | (has_origin & linked)
+
+
+def _copy_is_volume_chain(df: pd.DataFrame) -> pd.Series:
+    """Detect mentions whose tiers start at 1 and continue contiguously."""
+    return _contiguous_chain(df, df["rang_debut"] == 1)
+
+
+def _copy_text_is_rank(citations: pd.Series) -> pd.Series:
+    """Detect texts that count hours in the period, legal base included."""
+    number = r"\d+(?:[.,]\d+)?"
+    ordinal = r"(?:\s*(?:[eè]re|[eè]me|i[eè]me))?"
+    unit = rf"{ordinal}(?:\s*h(?:eures?)?\d{{0,2}}|\s*heures?)?"
+    between = rf"(?i)\bentre\s+({number}){unit}\s+et\s+{number}{unit}\b"
+    from_to = (
+        rf"(?i)\b(?:de\s+(?:la\s+)?)?({number}){unit}\s+"
+        rf"(?:à|jusqu['’]à)\s+(?:la\s+)?{number}{unit}\b"
+    )
+    first_between = citations.str.extract(between, expand=False)
+    first_from_to = citations.str.extract(from_to, expand=False)
+    first_between = pd.to_numeric(
+        first_between.astype("string").str.replace(",", "."), errors="coerce"
+    )
+    first_from_to = pd.to_numeric(
+        first_from_to.astype("string").str.replace(",", "."), errors="coerce"
+    )
+    return ((first_between >= 15) | (first_from_to >= 15)).fillna(False).astype(bool)
+
+
+def _rank_after_known_base(df: pd.DataFrame) -> pd.Series:
+    """Detect the weekly and monthly bases, their chained tiers and the annual scale."""
+    values = df["rang_debut"]
+    weekly = values.isin([35, 36])
+    monthly = (values - 151.67).abs().round(2).le(1.01)
+    return _contiguous_chain(df, weekly | monthly) | values.ge(1400)
+
+
+def _small_volume_is_weekly(df: pd.DataFrame) -> pd.Series:
+    """Detect a bounded volume of at most 14 overtime hours."""
+    start = df["volume_heures_debut"]
+    end = df["volume_heures_fin"]
+    return end.notna() & end.le(14) & (start.isna() | start.le(14))
+
+
+def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Replace the accounting period with the high-confidence value.
+
+    The rank is the hour number in the period, legal hours included; the volume
+    counts overtime hours only. A tier can legitimately carry both when the text
+    gives both readings. When both bounds are identical, one field is a copy of
+    the other: tier chains and wording decide which one, then the usual legal
+    bases are used as a last positive check. A quarterly band stays unresolved.
+    A bounded overtime volume of at most 14 hours is weekly.
+    """
+    df = df.copy()
+    llm = df["periode_decompte"].copy()
+    # The Arrow string dtype mishandles the inline flags used by the patterns below.
+    citations = df["citation_exacte"].fillna("").map(_normalise_citation).astype(object)
+
+    same_start = (
+        df["rang_debut"].notna()
+        & df["volume_heures_debut"].notna()
+        & (df["rang_debut"] == df["volume_heures_debut"])
+    )
+    same_end = (df["rang_fin"] == df["volume_heures_fin"]) | (
+        df["rang_fin"].isna() & df["volume_heures_fin"].isna()
+    )
+    copied = same_start & same_end
+
+    small_copy = copied & (df["rang_debut"] <= 14)
+    chain_copy = copied & ~small_copy & _copy_is_volume_chain(df)
+    text_volume = (
+        copied & ~small_copy & ~chain_copy & citations.str.contains(PATTERN_COPY_VOLUME, regex=True)
+    )
+    clear_rank = small_copy | chain_copy | text_volume
+
+    text_rank = copied & ~clear_rank & _copy_text_is_rank(citations)
+    base_rank = copied & ~clear_rank & ~text_rank & _rank_after_known_base(df)
+    clear_volume = text_rank | base_rank
+    unresolved_copy = copied & ~clear_rank & ~clear_volume
+
+    df.loc[clear_rank, ["rang_debut", "rang_fin"]] = np.nan
+    df.loc[clear_volume, ["volume_heures_debut", "volume_heures_fin"]] = np.nan
+
+    base_start = df["rang_debut"] - df["volume_heures_debut"]
+    base_end = df["rang_fin"] - df["volume_heures_fin"]
+    has_base_start = (
+        df["rang_debut"].notna()
+        & df["volume_heures_debut"].notna()
+        & (df["rang_debut"] != df["volume_heures_debut"])
+    )
+    has_base_end = (
+        df["rang_fin"].notna()
+        & df["volume_heures_fin"].notna()
+        & (df["rang_fin"] != df["volume_heures_fin"])
+    )
+
+    period_start = base_start.map(_period_from_work_hours)
+    period_end = base_end.map(_period_from_work_hours)
+    conflicting_base = (
+        has_base_start
+        & has_base_end
+        & period_start.notna()
+        & period_end.notna()
+        & (period_start != period_end)
+    )
+
+    inferred = pd.Series(None, index=df.index, dtype=object)
+    source = pd.Series(None, index=df.index, dtype=object)
+
+    mask = has_base_start & period_start.notna() & ~conflicting_base
+    inferred.loc[mask] = period_start[mask]
+    source.loc[mask] = "base"
+
+    mask = inferred.isna() & has_base_end & period_end.notna() & ~conflicting_base
+    inferred.loc[mask] = period_end[mask]
+    source.loc[mask] = "base_fin"
+
+    period_rank_debut = df["rang_debut"].map(_period_from_work_hours)
+    mask = inferred.isna() & period_rank_debut.notna()
+    inferred.loc[mask] = period_rank_debut[mask]
+    source.loc[mask] = "rang"
+
+    period_rank_fin = df["rang_fin"].map(_period_from_work_hours)
+    mask = inferred.isna() & df["rang_debut"].isna() & period_rank_fin.notna()
+    inferred.loc[mask] = period_rank_fin[mask]
+    source.loc[mask] = "rang_fin"
+
+    inferred.loc[conflicting_base] = None
+    source.loc[conflicting_base] = None
+    inferred.loc[unresolved_copy] = None
+    source.loc[unresolved_copy] = None
+
+    volume_weekly = (
+        inferred.isna() & llm.isna() & df["rang_debut"].isna() & _small_volume_is_weekly(df)
+    )
+    inferred.loc[volume_weekly] = "hebdomadaire"
+    source.loc[volume_weekly] = "volume_hebdo"
+
+    has_llm = llm.notna()
+    has_inferred = inferred.notna()
+    status = pd.Series(None, index=df.index, dtype=object)
+    status.loc[has_llm & (~has_inferred | (llm == inferred))] = "conserve"
+    status.loc[has_llm & has_inferred & (llm != inferred)] = "corrige"
+    status.loc[~has_llm & has_inferred] = "impute"
+    status.loc[~has_llm & ~has_inferred] = "ambigu"
+    trimestriel_unconfirmed = (llm == "trimestriel") & ~has_inferred
+    status.loc[trimestriel_unconfirmed] = "ambigu"
+    status.loc[conflicting_base] = "ambigu"
+    status.loc[unresolved_copy] = "ambigu"
+
+    reason = pd.Series(None, index=df.index, dtype=object)
+    reason.loc[clear_rank] = "rang_copie"
+    reason.loc[df["rang_debut"].between(1, 14)] = "rang_sous_15"
+    out_of_band = df["rang_debut"].notna() & (
+        df["rang_debut"].between(49, 119)
+        | df["rang_debut"].between(209, 399)
+        | df["rang_debut"].between(625, 799)
+        | df["rang_debut"].between(1249, 1399)
+    )
+    reason.loc[out_of_band] = "rang_hors_bande"
+    reason.loc[df["rang_debut"].between(400, 624)] = "bande_trimestrielle"
+    no_value = (
+        df[["rang_debut", "rang_fin", "volume_heures_debut", "volume_heures_fin"]]
+        .isna()
+        .all(axis=1)
+    )
+    reason.loc[no_value] = "sans_valeur"
+    reason.loc[trimestriel_unconfirmed] = "trimestriel_non_confirme"
+    reason.loc[conflicting_base] = "conflit_base"
+    reason.loc[unresolved_copy] = "copie_indeterminee"
+    reason.loc[(status == "ambigu") & reason.isna()] = "volume_non_traite"
+
+    df["periode_decompte"] = inferred.where(has_inferred, llm)
+    df.loc[status == "ambigu", "periode_decompte"] = np.nan
+    source.loc[has_llm & ~has_inferred] = "llm"
+    source.loc[status == "ambigu"] = reason[status == "ambigu"]
+    df["periode_decompte_statut"] = status
+    df["periode_decompte_source"] = source
+    return df
+
+
 def add_period_seuil(df: pd.DataFrame) -> pd.DataFrame:
     """Classify the triggering threshold period and resolve its edge cases."""
     fixations = df[df["nature"] == "regle_conventionnelle"].copy()
@@ -278,7 +505,11 @@ def process_year(year: int) -> pd.DataFrame:
     df = drop_value_less_day_rules(df)
     df = drop_special_hours_mentions(df)
     df = add_period_seuil(df)
+    df = add_periode_decompte(df)
     result = pd.concat([df, no_mention], ignore_index=True)
+    no_mention_rows = result["nature"] == NO_MENTION_NATURE
+    result.loc[no_mention_rows, "periode_decompte_statut"] = "aucune_mention"
+    result.loc[no_mention_rows, "periode_decompte_source"] = "aucune_mention"
     return result.sort_values("reference", kind="stable").reset_index(drop=True)
 
 
@@ -293,6 +524,12 @@ def describe(df: pd.DataFrame) -> str:
         "",
         "periode_seuil:",
         df["periode_seuil"].value_counts(dropna=False).to_string(),
+        "",
+        "periode_decompte_statut:",
+        df["periode_decompte_statut"].value_counts(dropna=False).to_string(),
+        "",
+        "periode_decompte_source:",
+        df["periode_decompte_source"].value_counts(dropna=False).to_string(),
         "",
         "missing values (share of rows):",
         (df.isna().mean().mul(100).round(1).to_string()),

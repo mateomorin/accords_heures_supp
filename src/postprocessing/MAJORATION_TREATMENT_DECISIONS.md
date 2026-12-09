@@ -171,3 +171,106 @@ Après cette étape : 2 546 lignes, dont 885 rappels et 1 661 règles convention
 | **Total** | **1 646** |
 
 Les 4 lignes à reclasser manuellement regroupent les 2 seuils à 303 heures et les 2 seuils à 910 heures sans période indiquée.
+
+---
+
+## Étape 12 — Traitement de la période de décompte (haute confiance)
+
+**Principe** : `periode_decompte` est la période de référence du `rang` (numéro de l'heure dans la période, heures légales comprises) et du `volume` (nombre d'heures supplémentaires, base légale exclue). Les deux peuvent coexister légitimement : `rang = volume + durée légale` (36→43 en rang correspond à 1→8 en volume). Un rang de 36 correspond à la 36e heure d'une semaine, un rang de 1 608 à la 1 608e heure d'une année.
+
+**Décision** : ne traiter la recopie que lorsque les deux bornes sont égales — `rang_debut == volume_debut` et `rang_fin == volume_fin`, deux bornes absentes comptant comme égales — 285/2 531 lignes. Une égalité sur la seule borne de début n'est pas traitée.
+
+**Décision** : arbitrer la copie avec les règles suivantes, appliquées dans cet ordre :
+
+1. **Rang ≤ 14** : un rang de 1 à 14 heures ne peut pas être un rang de travail hebdomadaire ; c'est un volume. Le rang est vidé — 256/285 lignes.
+2. **Chaîne de paliers** : une chaîne commençant à 1 (`1→a`, puis `a+1→…`) dans la même citation est une chaîne de volumes. Le rang est vidé — 12/285 lignes.
+3. **Texte de volume** : mention de `contingent`, de `X premières heures supplémentaires`, de `Xe heure supplémentaire` ou de `heures supplémentaires au-delà de N heures`. Le rang est vidé — 3/285 lignes. Les tournures de rang (`au-delà de la Nème heure`, `sur une période de N semaines`) ne déclenchent pas cette règle.
+4. **Texte de rang** : seules les tournures `de X à Y heures` et `entre X et Y heures`, avec `X >= 15`, comptent. Le volume est vidé — 8/285 lignes.
+5. **Base habituelle** : un rang de 35 ou 36 heures est hebdomadaire ; un rang de 151,67 heures (tolérance ±1.01) est mensuel ; un rang ≥ 1 400 heures est annuel. Un palier chaîné de proche en proche après 35/36 (ou 151,67) — `35→a`, `a+1→…` — est aussi un rang. Toute autre valeur ne déclenche pas la règle. Le volume est vidé — 3/285 lignes.
+
+**Décision** : si aucune règle ne tranche, conserver les deux colonnes et laisser la ligne ambiguë (`copie_indeterminee`) — 3/285 lignes (141, 221 et 201 heures). Ces lignes sont reprises manuellement.
+
+**Décision** : calculer la base explicite `rang_debut - volume_heures_debut` (ou `rang_fin - volume_heures_fin`) quand le rang et le volume sont renseignés et différents. Cette base retrouve les heures contractuelles de la période : 35, 151,67, 910 ou 1 607 heures. C'est le signal le plus fort, prioritaire sur le rang seul — 237/2 531 lignes.
+
+**Décision** : une fois une valeur retenue comme rang ou comme base explicite, lui attribuer sa période selon les bandes de haute confiance suivantes. Cette étape ne décide pas si la valeur est un rang ou un volume : c'est le rôle des règles ci-dessus, et notamment de R5.
+
+- 14h ou moins : probablement un problème volume/rang, non encore rencontré donc non traité ; > A VERIFIER
+- 14 à 24 heures : à retirer car possiblement un horaire dans la journée et non un temps de travail (par exemple : après 21h) ; > A VERIFIER ET A IMPLEMENTER
+- 24 à 48 heures : hebdomadaire (couvre le temps plein et les horaires spécifiques qui restent des équivalent temps plein, par exemple pour les équipes du weekend) ;
+- 120 à 208 heures : mensuel (ancre 151,67 ; la bande couvre aussi le temps partiel mensuel) ;
+- 800 à 1 248 heures : semestriel (ancre 910, soit 35 heures sur 26 semaines) ;
+- 1 400 heures et plus : annuel (ancre 1 607 ; les valeurs supérieures à 2 200 restent annuelles).
+
+**Décision** : ne pas attribuer de période trimestrielle. La bande 400 à 624 heures est laissée ambiguë, car elle peut aussi correspondre à une période annuelle. Les valeurs déjà étiquetées `trimestriel` par le LLM et non confirmées par un signal de haute confiance sont également déclarées ambiguës — 38/2 531 lignes.
+
+**Décision** : laisser ambiguës les valeurs hors bandes : 49 à 119, 209 à 399, 625 à 799 et 1 249 à 1 399 heures. Un rang de 1 à 14 heures n'est pas un rang de travail hebdomadaire : c'est un volume ou une heure journalière. Ces lignes ne reçoivent pas de période à cette étape.
+
+**Décision** : appliquer les preuves dans cet ordre : base de début, base de fin, rang de début, puis rang de fin. Le rang de fin n'est utilisé que si le rang de début est absent, pour ne pas masquer un rang de début suspect. Si les deux bases donnent des périodes différentes, la ligne est déclarée ambiguë (`conflit_base`) au lieu d'être tranchée.
+
+**Décision** : à défaut de toute autre preuve et d'une période LLM, classer hebdomadaire un volume borné d'au plus 14 heures — `1→8`, `1→4`, `5→8`, borne inférieure absente comprise (`→8`) — 100/2 531 lignes. La règle s'applique aussi aux lignes dont le rang recopié a été vidé. Au-delà de 14 heures, ou quand la borne haute manque, le volume seul reste ambigu.
+
+**Décision** : remplacer `periode_decompte` par la valeur de haute confiance quand elle existe. Une valeur existante différente est corrigée ; une valeur manquante est imputée ; une valeur existante sans signal de haute confiance est conservée. Les lignes ambiguës restent sans période.
+
+### Résultat
+
+| Statut | Lignes |
+|---|---|
+| conservé | 940 |
+| corrigé | 60 |
+| imputé | 356 |
+| ambigu | 1 175 |
+| **Total des mentions** | **2 531** |
+
+Les 545 documents `aucune_mention` sont comptés à part et n'ont pas de période de décompte.
+
+### Corrections appliquées
+
+| Valeur LLM | Valeur retenue | Lignes |
+|---|---|---|
+| annuel | hebdomadaire | 25 |
+| mensuel | hebdomadaire | 21 |
+| trimestriel | hebdomadaire | 6 |
+| trimestriel | semestriel | 4 |
+| annuel | mensuel | 4 |
+| **Total** | | **60** |
+
+Les corrections viennent de la base explicite pour 12 lignes et du rang pour 48 lignes.
+
+### Imputations appliquées
+
+| Valeur imputée | Lignes |
+|---|---|
+| hebdomadaire | 350 |
+| annuel | 5 |
+| mensuel | 1 |
+| **Total** | **356** |
+
+Les imputations viennent du rang pour 196 lignes, de la base explicite pour 60 lignes et du volume borné à 14 heures pour 100 lignes.
+
+### Valeurs finales
+
+| Période de décompte | Mentions |
+|---|---|
+| hebdomadaire | 934 |
+| annuel | 353 |
+| mensuel | 65 |
+| semestriel | 4 |
+| non renseignée (ambiguë) | 1 175 |
+| **Total** | **2 531** |
+
+### File de relecture manuelle
+
+Les 1 175 lignes ambiguës portent `periode_decompte_statut = "ambigu"` et une raison dans `periode_decompte_source` :
+
+| Raison | Lignes |
+|---|---|
+| aucune valeur de rang ou de volume | 977 |
+| rang copié depuis le volume | 80 |
+| volume seul, pas encore traité | 62 |
+| trimestriel non confirmé | 38 |
+| rang inférieur à 15 heures | 12 |
+| copie indéterminée | 3 |
+| rang hors bande | 3 |
+| **Total** | **1 175** |
+
+Pour reprendre la table, il suffit de filtrer sur `periode_decompte_statut == "ambigu"` et de renseigner `periode_decompte` manuellement. Les lignes `aucune_mention` sont hors de cette file : elles n'ont aucune mention à traiter.
