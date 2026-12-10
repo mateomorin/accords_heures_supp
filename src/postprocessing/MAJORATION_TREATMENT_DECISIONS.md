@@ -178,7 +178,19 @@ Les 4 lignes à reclasser manuellement regroupent les 2 seuils à 303 heures et 
 
 **Principe** : `periode_decompte` est la période de référence du `rang` (numéro de l'heure dans la période, heures légales comprises) et du `volume` (nombre d'heures supplémentaires, base légale exclue). Les deux peuvent coexister légitimement : `rang = volume + durée légale` (36→43 en rang correspond à 1→8 en volume). Un rang de 36 correspond à la 36e heure d'une semaine, un rang de 1 608 à la 1 608e heure d'une année.
 
-**Décision** : ne traiter la recopie que lorsque les deux bornes sont égales — `rang_debut == volume_debut` et `rang_fin == volume_fin`, deux bornes absentes comptant comme égales — 285/2 531 lignes. Une égalité sur la seule borne de début n'est pas traitée.
+**Suppression des paliers à bas rang (14-24)** : 6/2 531 lignes portent une borne de rang entre 14 et 24 heures (bornes exclues). Quatre lignes ont un rang recopié depuis le volume mensuel (« 20 premières heures supplémentaires ») : la borne 20 est un volume, pas un rang, et elles sont traitées par la règle de recopie. Les deux autres ne sont pas des rangs d'heures supplémentaires et sont supprimées, car leur citation trahit la vraie nature de la valeur :
+
+- un horaire dans la journée (notation « de Xh à Yh » ou « après Xh ») ;
+- une durée hebdomadaire inférieure à 35 heures, c'est-à-dire une base de temps partiel ou un contingent horaire mensuel non contractuel.
+
+En 2018, les deux paliers supprimés sont (vérifiés sur les documents sources) :
+
+- un palier à rang 21 (« toute heure de FFP réalisée au-delà de la 20ème heure par semaine », 25 %) : la majoration porte sur les heures de face-à-face pédagogique d'un formateur à 40 h/semaine, c'est une allocation de temps de formation, pas des heures supplémentaires ;
+- un palier à rang 23,17→35 (« 24 heures hebdomadaire − 4 pauses », « payées à 100 % ») : base contractuelle de 24 h/semaine pour l'équipe de fin de semaine ; la bande 23,17→35 est une bande d'heures complémentaires payée au taux de base, sans majoration. La part réellement majorée (au-delà de 35 h, taux légal) est conservée en tant que palier suivant, rang 35,01.
+
+Il reste 2 529 lignes.
+
+**Décision** : ne traiter la recopie que lorsque les deux bornes sont égales — `rang_debut == volume_debut` et `rang_fin == volume_fin`, deux bornes absentes comptant comme égales — 285/2 529 lignes. Une égalité sur la seule borne de début n'est pas traitée.
 
 **Décision** : arbitrer la copie avec les règles suivantes, appliquées dans cet ordre :
 
@@ -190,24 +202,24 @@ Les 4 lignes à reclasser manuellement regroupent les 2 seuils à 303 heures et 
 
 **Décision** : si aucune règle ne tranche, conserver les deux colonnes et laisser la ligne ambiguë (`copie_indeterminee`) — 3/285 lignes (141, 221 et 201 heures). Ces lignes sont reprises manuellement.
 
-**Décision** : calculer la base explicite `rang_debut - volume_heures_debut` (ou `rang_fin - volume_heures_fin`) quand le rang et le volume sont renseignés et différents. Cette base retrouve les heures contractuelles de la période : 35, 151,67, 910 ou 1 607 heures. C'est le signal le plus fort, prioritaire sur le rang seul — 237/2 531 lignes.
+**Décision** : calculer la base explicite `rang_debut - volume_heures_debut` (ou `rang_fin - volume_heures_fin`) quand le rang et le volume sont renseignés et différents. Cette base retrouve les heures contractuelles de la période : 35, 151,67, 910 ou 1 607 heures. C'est le signal le plus fort, prioritaire sur le rang seul — 237/2 529 lignes.
 
 **Décision** : une fois une valeur retenue comme rang ou comme base explicite, lui attribuer sa période selon les bandes de haute confiance suivantes. Cette étape ne décide pas si la valeur est un rang ou un volume : c'est le rôle des règles ci-dessus, et notamment de R5.
 
-- 14h ou moins : probablement un problème volume/rang, non encore rencontré donc non traité ; > A VERIFIER
-- 14 à 24 heures : à retirer car possiblement un horaire dans la journée et non un temps de travail (par exemple : après 21h) ; > A VERIFIER ET A IMPLEMENTER
+- 14h ou moins : un rang de 1 à 14 heures n'est pas un rang de travail hebdomadaire : c'est un volume ou une heure journalière. Les valeurs rencontrées sont déjà couvertes par la recopie (R1) et la règle du volume borné à 14 heures ; aucune règle dédiée n'est nécessaire, les valeurs restantes sont déclarées ambiguës (`rang_sous_15`) ;
+- 14 à 24 heures : non attribuable avec confiance. Les paliers dont la citation indique un horaire dans la journée ou une durée hebdomadaire inférieure à 35 heures sont supprimés en amont (cf. suppression ci-dessus) ; les valeurs restantes sont déclarées ambiguës (`basse_valeur`) ;
 - 24 à 48 heures : hebdomadaire (couvre le temps plein et les horaires spécifiques qui restent des équivalent temps plein, par exemple pour les équipes du weekend) ;
 - 120 à 208 heures : mensuel (ancre 151,67 ; la bande couvre aussi le temps partiel mensuel) ;
 - 800 à 1 248 heures : semestriel (ancre 910, soit 35 heures sur 26 semaines) ;
 - 1 400 heures et plus : annuel (ancre 1 607 ; les valeurs supérieures à 2 200 restent annuelles).
 
-**Décision** : ne pas attribuer de période trimestrielle. La bande 400 à 624 heures est laissée ambiguë, car elle peut aussi correspondre à une période annuelle. Les valeurs déjà étiquetées `trimestriel` par le LLM et non confirmées par un signal de haute confiance sont également déclarées ambiguës — 38/2 531 lignes.
+**Décision** : ne pas attribuer de période trimestrielle. La bande 400 à 624 heures est laissée ambiguë, car elle peut aussi correspondre à une période annuelle. Les valeurs déjà étiquetées `trimestriel` par le LLM et non confirmées par un signal de haute confiance sont également déclarées ambiguës — 38/2 529 lignes.
 
 **Décision** : laisser ambiguës les valeurs hors bandes : 49 à 119, 209 à 399, 625 à 799 et 1 249 à 1 399 heures. Un rang de 1 à 14 heures n'est pas un rang de travail hebdomadaire : c'est un volume ou une heure journalière. Ces lignes ne reçoivent pas de période à cette étape.
 
 **Décision** : appliquer les preuves dans cet ordre : base de début, base de fin, rang de début, puis rang de fin. Le rang de fin n'est utilisé que si le rang de début est absent, pour ne pas masquer un rang de début suspect. Si les deux bases donnent des périodes différentes, la ligne est déclarée ambiguë (`conflit_base`) au lieu d'être tranchée.
 
-**Décision** : à défaut de toute autre preuve et d'une période LLM, classer hebdomadaire un volume borné d'au plus 14 heures — `1→8`, `1→4`, `5→8`, borne inférieure absente comprise (`→8`) — 100/2 531 lignes. La règle s'applique aussi aux lignes dont le rang recopié a été vidé. Au-delà de 14 heures, ou quand la borne haute manque, le volume seul reste ambigu.
+**Décision** : à défaut de toute autre preuve et d'une période LLM, classer hebdomadaire un volume borné d'au plus 14 heures — `1→8`, `1→4`, `5→8`, borne inférieure absente comprise (`→8`) — 100/2 529 lignes. La règle s'applique aussi aux lignes dont le rang recopié a été vidé. Au-delà de 14 heures, ou quand la borne haute manque, le volume seul reste ambigu.
 
 **Décision** : remplacer `periode_decompte` par la valeur de haute confiance quand elle existe. Une valeur existante différente est corrigée ; une valeur manquante est imputée ; une valeur existante sans signal de haute confiance est conservée. Les lignes ambiguës restent sans période.
 
@@ -215,11 +227,11 @@ Les 4 lignes à reclasser manuellement regroupent les 2 seuils à 303 heures et 
 
 | Statut | Lignes |
 |---|---|
-| conservé | 940 |
+| conservé | 939 |
 | corrigé | 60 |
-| imputé | 356 |
+| imputé | 355 |
 | ambigu | 1 175 |
-| **Total des mentions** | **2 531** |
+| **Total des mentions** | **2 529** |
 
 Les 545 documents `aucune_mention` sont comptés à part et n'ont pas de période de décompte.
 
@@ -240,23 +252,23 @@ Les corrections viennent de la base explicite pour 12 lignes et du rang pour 48 
 
 | Valeur imputée | Lignes |
 |---|---|
-| hebdomadaire | 350 |
+| hebdomadaire | 349 |
 | annuel | 5 |
 | mensuel | 1 |
-| **Total** | **356** |
+| **Total** | **355** |
 
-Les imputations viennent du rang pour 196 lignes, de la base explicite pour 60 lignes et du volume borné à 14 heures pour 100 lignes.
+Les imputations viennent du rang pour 195 lignes, de la base explicite pour 60 lignes et du volume borné à 14 heures pour 100 lignes.
 
 ### Valeurs finales
 
 | Période de décompte | Mentions |
 |---|---|
-| hebdomadaire | 934 |
+| hebdomadaire | 932 |
 | annuel | 353 |
 | mensuel | 65 |
 | semestriel | 4 |
 | non renseignée (ambiguë) | 1 175 |
-| **Total** | **2 531** |
+| **Total** | **2 529** |
 
 ### File de relecture manuelle
 
@@ -272,5 +284,7 @@ Les 1 175 lignes ambiguës portent `periode_decompte_statut = "ambigu"` et une r
 | copie indéterminée | 3 |
 | rang hors bande | 3 |
 | **Total** | **1 175** |
+
+La raison `basse_valeur` (rang de début entre 14 et 24 heures sans signal de haute confiance) n'affecte aucune ligne en 2018 : les paliers concernés y sont soit des recopies, soit supprimés en amont. Elle peut apparaître sur les autres années.
 
 Pour reprendre la table, il suffit de filtrer sur `periode_decompte_statut == "ambigu"` et de renseigner `periode_decompte` manuellement. Les lignes `aucune_mention` sont hors de cette file : elles n'ont aucune mention à traiter.

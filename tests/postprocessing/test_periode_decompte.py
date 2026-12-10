@@ -2,7 +2,7 @@
 
 import numpy as np
 import pandas as pd
-from process_majorations import add_periode_decompte
+from process_majorations import add_periode_decompte, drop_intraday_and_part_time_tiers
 
 
 def _row(**overrides):
@@ -351,10 +351,34 @@ def test_unknown_monthly_like_value_stays_ambiguous():
     assert result.loc[0, "periode_decompte_source"] == "copie_indeterminee"
 
 
-def test_part_time_weekly_rank_is_high_confidence():
+def test_low_weekly_rank_is_ambiguous():
     result = _treat(_row(rang_debut=21))
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "basse_valeur"
+
+
+def test_rank_just_below_24_is_ambiguous():
+    result = _treat(_row(rang_debut=23.99))
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_source"] == "basse_valeur"
+
+
+def test_rank_24_is_weekly():
+    result = _treat(_row(rang_debut=24))
     assert result.loc[0, "periode_decompte"] == "hebdomadaire"
     assert result.loc[0, "periode_decompte_source"] == "rang"
+
+
+def test_rank_48_is_weekly():
+    result = _treat(_row(rang_debut=48))
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+
+
+def test_base_below_24_is_ambiguous():
+    result = _treat(_row(rang_debut=100, volume_heures_debut=80))
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
 
 
 def test_rank_of_nine_is_not_a_worked_hours_rank():
@@ -419,3 +443,83 @@ def test_conflicting_bases_are_not_resolved():
     assert pd.isna(result.loc[0, "periode_decompte"])
     assert result.loc[0, "periode_decompte_statut"] == "ambigu"
     assert result.loc[0, "periode_decompte_source"] == "conflit_base"
+
+
+def _drop(*rows):
+    return drop_intraday_and_part_time_tiers(pd.DataFrame(rows))
+
+
+def test_intraday_low_rank_tier_is_dropped():
+    result = _drop(
+        _row(reference="T1", rang_debut=20, rang_fin=24, citation_exacte="de 20h à 24h"),
+        _row(reference="T2", rang_debut=36, citation_exacte="au-delà de 35 heures"),
+    )
+    assert result["reference"].tolist() == ["T2"]
+
+
+def test_part_time_low_rank_tier_is_dropped():
+    result = _drop(
+        _row(
+            reference="T1",
+            rang_debut=21,
+            citation_exacte="au-delà de la 20ème heure par semaine",
+        ),
+        _row(reference="T2", rang_debut=36, citation_exacte="au-delà de 35 heures"),
+    )
+    assert result["reference"].tolist() == ["T2"]
+
+
+def test_part_time_24h_weekly_tier_is_dropped():
+    result = _drop(
+        _row(
+            reference="T1",
+            rang_debut=23.17,
+            rang_fin=35,
+            citation_exacte=(
+                "entre 23,17 heures de travail effectif (24 heures hebdomadaire) et la 35ème heure"
+            ),
+        ),
+    )
+    assert result["reference"].tolist() == []
+
+
+def test_full_time_weekly_low_rank_tier_is_kept():
+    result = _drop(
+        _row(
+            reference="T1",
+            rang_debut=1,
+            rang_fin=16.25,
+            volume_heures_debut=1,
+            volume_heures_fin=16.25,
+            citation_exacte=(
+                "forfaitaire mensuelle de 167,92 heures correspondant à 38,75 heures hebdomadaires"
+            ),
+        ),
+    )
+    assert result["reference"].tolist() == ["T1"]
+
+
+def test_hour_quantity_is_not_intraday():
+    result = _drop(
+        _row(reference="T1", rang_debut=20, citation_exacte="majorées à 125% (17h33 heures)"),
+    )
+    assert result["reference"].tolist() == ["T1"]
+
+
+def test_annualisation_counter_low_rank_tier_is_kept():
+    result = _drop(
+        _row(
+            reference="T1",
+            rang_debut=16,
+            rang_fin=30,
+            citation_exacte="De la 16ème heure à la 30ème heure récupérée",
+        ),
+    )
+    assert result["reference"].tolist() == ["T1"]
+
+
+def test_intraday_wording_out_of_range_is_kept():
+    result = _drop(
+        _row(reference="T1", rang_debut=25, citation_exacte="de 20h à 24h"),
+    )
+    assert result["reference"].tolist() == ["T1"]

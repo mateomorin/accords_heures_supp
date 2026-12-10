@@ -54,6 +54,15 @@ PATTERN_COPY_VOLUME = (
     r"heures?\s+suppl[ée]mentaires?\s+(?:\w+\s+){0,4}au-del[àa]\s+de\s+\d+\s+heures?\b|"
     r"au-del[àa]\s+des?\s+\d+\s+heures?\s+ci-dessus)"
 )
+PATTERN_INTRADAY = (
+    r"(?i)\b\d{1,2}h\s*(?:à|et)\s+\d{1,2}h(?!\d)"
+    r"|\b(?:après|avant)\s+\d{1,2}h(?!\d)"
+)
+PATTERN_PART_TIME_WEEKLY = (
+    r"(?i)(\d{1,2}(?:[.,]\d+)?)\s*(?:\w{0,4})?\s*heures?\b"
+    r"[^.;:\n]{0,25}?"
+    r"\b(?:hebdomadaires?|par semaine|chaque semaine|hebdo)\b"
+)
 
 
 def _contains(series: pd.Series, pattern: str) -> pd.Series:
@@ -210,11 +219,38 @@ def drop_special_hours_mentions(df: pd.DataFrame) -> pd.DataFrame:
     return df.drop(index=special_hours).reset_index(drop=True)
 
 
+def _citation_has_part_time_weekly(citation: str) -> bool:
+    """Detect a stated weekly working time below 35 hours (a part-time base)."""
+    for match in re.finditer(PATTERN_PART_TIME_WEEKLY, citation):
+        try:
+            value = float(match.group(1).replace(",", "."))
+        except ValueError:
+            continue
+        if value < 35:
+            return True
+    return False
+
+
+def drop_intraday_and_part_time_tiers(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop low-rank tiers whose value is a time of day or a part-time weekly base."""
+    low_rank = (
+        df["rang_debut"].between(14, 24, inclusive="neither")
+        | df["rang_fin"].between(14, 24, inclusive="neither")
+    )
+    if not low_rank.any():
+        return df
+    citations = df["citation_exacte"].fillna("").map(_normalise_citation)
+    intraday = low_rank & citations.str.contains(PATTERN_INTRADAY, regex=True)
+    part_time = low_rank & citations.map(_citation_has_part_time_weekly)
+    to_drop = intraday | part_time
+    return df.drop(index=to_drop[to_drop].index).reset_index(drop=True)
+
+
 def _period_from_work_hours(value: float) -> str | None:
     """Return the high-confidence period of a worked-hours count."""
     if pd.isna(value):
         return None
-    if 15 <= value <= 48:
+    if 24 <= value <= 48:
         return "hebdomadaire"
     if 120 <= value <= 208:
         return "mensuel"
@@ -401,6 +437,7 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     reason = pd.Series(None, index=df.index, dtype=object)
     reason.loc[clear_rank] = "rang_copie"
     reason.loc[df["rang_debut"].between(1, 14)] = "rang_sous_15"
+    reason.loc[df["rang_debut"].between(14, 24, inclusive="neither")] = "basse_valeur"
     out_of_band = df["rang_debut"].notna() & (
         df["rang_debut"].between(49, 119)
         | df["rang_debut"].between(209, 399)
@@ -505,6 +542,7 @@ def process_year(year: int) -> pd.DataFrame:
     df = drop_value_less_day_rules(df)
     df = drop_special_hours_mentions(df)
     df = add_period_seuil(df)
+    df = drop_intraday_and_part_time_tiers(df)
     df = add_periode_decompte(df)
     result = pd.concat([df, no_mention], ignore_index=True)
     no_mention_rows = result["nature"] == NO_MENTION_NATURE
