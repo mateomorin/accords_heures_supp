@@ -108,10 +108,9 @@ def test_small_volume_keeps_an_existing_llm_value():
 
 
 def test_volume_above_fourteen_hours_stays_ambiguous():
-    result = _treat(_row(volume_heures_debut=1, volume_heures_fin=15), _row(volume_heures_debut=9))
+    result = _treat(_row(volume_heures_debut=1, volume_heures_fin=15))
     assert pd.isna(result.loc[0, "periode_decompte"])
-    assert pd.isna(result.loc[1, "periode_decompte"])
-    assert result["periode_decompte_statut"].tolist() == ["ambigu", "ambigu"]
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
 
 
 def test_copied_rank_keeps_an_existing_llm_value():
@@ -764,3 +763,190 @@ def test_intraday_wording_out_of_range_is_kept():
         _row(reference="T1", rang_debut=25, citation_exacte="de 20h à 24h"),
     )
     assert result["reference"].tolist() == ["T1"]
+
+
+# --- Volume-only tiers: period from the volume alone ---
+
+
+def test_volume_only_annual_seuil_is_annual():
+    result = _treat(_row(volume_heures_debut=1, periode_seuil="annuel"))
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+    assert result.loc[0, "periode_decompte_source"] == "periode_seuil"
+
+
+def test_volume_only_contingent_annual_seuil_is_annual():
+    result = _treat(
+        _row(volume_heures_debut=1, volume_heures_fin=100, periode_seuil="contingent_annuel")
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_source"] == "periode_seuil"
+
+
+def test_annual_seuil_wins_over_annual_wording():
+    result = _treat(
+        _row(volume_heures_debut=1, citation_exacte="contingent annuel", periode_seuil="annuel")
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_source"] == "periode_seuil"
+
+
+def test_volume_only_weekly_seuil_small_volume_is_weekly():
+    result = _treat(
+        _row(volume_heures_debut=1, volume_heures_fin=40, periode_seuil="hebdomadaire")
+    )
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+    assert result.loc[0, "periode_decompte_source"] == "periode_seuil"
+
+
+def test_volume_only_weekly_seuil_at_49_is_weekly():
+    result = _treat(
+        _row(volume_heures_debut=1, volume_heures_fin=49, periode_seuil="hebdomadaire")
+    )
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+
+
+def test_volume_only_weekly_seuil_volume_above_49_stays_ambiguous():
+    result = _treat(
+        _row(volume_heures_debut=1, volume_heures_fin=100, periode_seuil="hebdomadaire")
+    )
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "volume_non_traite"
+
+
+def test_volume_only_open_ninth_tier_is_weekly():
+    result = _treat(_row(volume_heures_debut=9))
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+    assert result.loc[0, "periode_decompte_source"] == "volume_hebdo"
+
+
+def test_volume_only_open_ninth_tier_with_annual_wording_is_annual():
+    result = _treat(
+        _row(volume_heures_debut=9, citation_exacte="dans la limite du contingent annuel")
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_source"] == "citation_annuelle"
+
+
+def test_volume_only_annual_wording_is_annual():
+    result = _treat(
+        _row(volume_heures_debut=1, volume_heures_fin=130, citation_exacte="130 heures par an")
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+    assert result.loc[0, "periode_decompte_source"] == "citation_annuelle"
+
+
+def test_annual_wording_with_a_year_is_not_annual():
+    result = _treat(
+        _row(
+            volume_heures_debut=1,
+            volume_heures_fin=90,
+            citation_exacte="reglées dans l'année 2024",
+        )
+    )
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "volume_non_traite"
+
+
+def test_weekly_llm_with_annual_count_wording_is_annual():
+    result = _treat(
+        _row(
+            volume_heures_debut=1,
+            volume_heures_fin=90,
+            citation_exacte="jusqu'à 90 heures supplémentaires dans l'année",
+            periode_decompte="hebdomadaire",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "corrige"
+    assert result.loc[0, "periode_decompte_source"] == "citation_annuelle"
+
+
+def test_weekly_llm_small_volume_with_annual_wording_is_kept():
+    result = _treat(
+        _row(
+            volume_heures_debut=1,
+            volume_heures_fin=8,
+            citation_exacte="dans la limite du contingent annuel",
+            periode_decompte="hebdomadaire",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+
+
+def test_volume_above_two_hundred_eight_is_annual():
+    result = _treat(
+        _row(volume_heures_debut=1, volume_heures_fin=220, periode_decompte="mensuel")
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "corrige"
+    assert result.loc[0, "periode_decompte_source"] == "volume_annuel"
+
+
+def test_volume_above_two_hundred_eight_on_a_cycle_is_not_corrected():
+    result = _treat(
+        _row(
+            volume_heures_debut=1,
+            volume_heures_fin=220,
+            citation_exacte="sur une période de 5 semaines",
+            periode_decompte="hebdomadaire",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+
+
+def test_weekly_llm_with_volume_above_one_hundred_eight_is_annual():
+    result = _treat(
+        _row(volume_heures_debut=1, volume_heures_fin=110, periode_decompte="hebdomadaire")
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "corrige"
+    assert result.loc[0, "periode_decompte_source"] == "volume_annuel"
+
+
+def test_monthly_llm_with_smoothed_volume_is_kept():
+    # 169 h = 39 h x 52 / 12: a monthly-smoothed hourly rate, not an OT counter.
+    result = _treat(_row(volume_heures_debut=1, volume_heures_fin=169, periode_decompte="mensuel"))
+    assert result.loc[0, "periode_decompte"] == "mensuel"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+    assert result.loc[0, "periode_decompte_source"] == "llm"
+
+
+def test_weekly_llm_with_volume_between_49_and_108_is_reexamined():
+    result = _treat(
+        _row(volume_heures_debut=1, volume_heures_fin=70, periode_decompte="hebdomadaire")
+    )
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "volume_hors_bande"
+
+
+def test_weekly_llm_with_open_volume_above_49_is_reexamined():
+    result = _treat(_row(volume_heures_debut=71, periode_decompte="hebdomadaire"))
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "volume_hors_bande"
+
+
+def test_monthly_llm_with_volume_between_49_and_108_is_kept():
+    result = _treat(_row(volume_heures_debut=1, volume_heures_fin=70, periode_decompte="mensuel"))
+    assert result.loc[0, "periode_decompte"] == "mensuel"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+
+
+def test_quarterly_llm_with_large_volume_is_left_ambiguous():
+    result = _treat(_row(volume_heures_debut=455, periode_decompte="trimestriel"))
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "trimestriel_non_confirme"
+
+
+def test_semester_llm_with_large_volume_is_kept():
+    result = _treat(
+        _row(volume_heures_debut=1, volume_heures_fin=700, periode_decompte="semestriel")
+    )
+    assert result.loc[0, "periode_decompte"] == "semestriel"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"

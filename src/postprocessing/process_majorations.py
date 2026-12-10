@@ -65,6 +65,11 @@ PATTERN_PART_TIME_WEEKLY = (
 )
 PATTERN_WEEKLY_CYCLE = r"(?i)\b(?:\d+|deux|quatre|cinq|huit|treize)\s+semaines?\b"
 PATTERN_ANNUAL_HOURS = r"(?i)heures?\s+annuelles?"
+PATTERN_ANNUAL_COUNT = (
+    r"(?i)(?:dur[ée]e?\s+annuelle|contingent\s+annuel|plafond\s+annuel|cap\s+annuel|"
+    r"heures?\s+par\s+an|heures?\s+annuelles?|"
+    r"(?:sur|dans)\s+l?\s*['\u2019]ann[ée]e(?!\s*\d{4})|['\u2019]ann[ée]e\s+civile|['\u2019]exercice)"
+)
 
 
 def _contains(series: pd.Series, pattern: str) -> pd.Series:
@@ -344,6 +349,17 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     Tiers of a chain that exceeds 208 hours, and mensuel tiers that explicitly
     count annual hours, are annual. An unresolved copy starting one hour above
     the threshold of a contingent is annual.
+
+    A volume-only tier (no rank left) is decided from its own signals: an
+    annual seuil or an annual count wording in the citation makes it annual;
+    a weekly seuil with a volume of at most 49 hours, and the open 9-> tier of
+    the legal scale, are weekly. An LLM value contradicted by the volume is
+    corrected to annual: a weekly or mensuel value with an annual count
+    wording, a volume above 208 hours, or a weekly value above 108 hours. The
+    mensuel values of 108-208 hours are monthly-smoothed hourly rates and are
+    kept. A weekly value between 49 and 108 hours without any period wording
+    is sent to re-reading (volume_hors_bande). Trimestriel and semestriel
+    values are never corrected by the volume.
     """
     df = df.copy()
     llm = df["periode_decompte"].copy()
@@ -490,6 +506,98 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     inferred.loc[annual_tier] = "annuel"
     source.loc[annual_tier & source.isna()] = "rang"
 
+    # --- Volume-only tiers: the period is decided from the volume alone ---
+    volume_only = (
+        df["rang_debut"].isna()
+        & df["rang_fin"].isna()
+        & (df["volume_heures_debut"].notna() | df["volume_heures_fin"].notna())
+    )
+    vol_max = df[["volume_heures_debut", "volume_heures_fin"]].max(axis=1)
+    annual_count = citations.str.contains(PATTERN_ANNUAL_COUNT, regex=True)
+
+    # V1: the row's own annual seuil decides.
+    mask = volume_only & inferred.isna() & llm.isna() & df["periode_seuil"].isin(
+        ["annuel", "contingent_annuel"]
+    )
+    inferred.loc[mask] = "annuel"
+    source.loc[mask] = "periode_seuil"
+
+    # V2: a weekly seuil with a volume within the weekly overtime bounds.
+    mask = (
+        volume_only
+        & inferred.isna()
+        & llm.isna()
+        & df["periode_seuil"].eq("hebdomadaire")
+        & vol_max.le(49)
+    )
+    inferred.loc[mask] = "hebdomadaire"
+    source.loc[mask] = "periode_seuil"
+
+    # V3: open 9-> tier of the statutory weekly scale.
+    mask = (
+        volume_only
+        & inferred.isna()
+        & llm.isna()
+        & (df["volume_heures_debut"] == 9)
+        & df["volume_heures_fin"].isna()
+        & df["periode_seuil"].isna()
+        & ~annual_count
+    )
+    inferred.loc[mask] = "hebdomadaire"
+    source.loc[mask] = "volume_hebdo"
+
+    # V4: an explicit annual count wording in the citation.
+    mask = volume_only & inferred.isna() & llm.isna() & annual_count
+    inferred.loc[mask] = "annuel"
+    source.loc[mask] = "citation_annuelle"
+
+    # R4c: the LLM period is contradicted by an annual count wording.
+    mask = (
+        volume_only
+        & inferred.isna()
+        & llm.isin(["hebdomadaire", "mensuel"])
+        & vol_max.gt(49)
+        & annual_count
+    )
+    inferred.loc[mask] = "annuel"
+    source.loc[mask] = "citation_annuelle"
+
+    # R4a: the volume exceeds what a month or a quarter can hold.
+    mask = (
+        volume_only
+        & inferred.isna()
+        & llm.isin(["hebdomadaire", "mensuel"])
+        & vol_max.gt(208)
+        & vol_max.le(800)
+        & ~weekly_cycle
+    )
+    inferred.loc[mask] = "annuel"
+    source.loc[mask] = "volume_annuel"
+
+    # R4b: a weekly value above the weekly overtime maximum; mensuel is kept
+    # here because 108-208 hours are monthly-smoothed hourly rates.
+    mask = (
+        volume_only
+        & inferred.isna()
+        & llm.eq("hebdomadaire")
+        & vol_max.gt(108)
+        & vol_max.le(208)
+        & ~weekly_cycle
+    )
+    inferred.loc[mask] = "annuel"
+    source.loc[mask] = "volume_annuel"
+
+    # R4d: a weekly value a month can hold but a week cannot, with no wording.
+    volume_hors_bande = (
+        volume_only
+        & inferred.isna()
+        & llm.eq("hebdomadaire")
+        & vol_max.gt(49)
+        & vol_max.le(108)
+        & ~weekly_cycle
+        & ~annual_count
+    )
+
     has_llm = llm.notna()
     has_inferred = inferred.notna()
     status = pd.Series(None, index=df.index, dtype=object)
@@ -501,6 +609,7 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     status.loc[trimestriel_unconfirmed] = "ambigu"
     status.loc[conflicting_base] = "ambigu"
     status.loc[unresolved_copy] = "ambigu"
+    status.loc[volume_hors_bande] = "ambigu"
 
     reason = pd.Series(None, index=df.index, dtype=object)
     reason.loc[clear_rank] = "rang_copie"
@@ -523,6 +632,7 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     reason.loc[trimestriel_unconfirmed] = "trimestriel_non_confirme"
     reason.loc[conflicting_base] = "conflit_base"
     reason.loc[unresolved_copy] = "copie_indeterminee"
+    reason.loc[volume_hors_bande] = "volume_hors_bande"
     reason.loc[(status == "ambigu") & reason.isna()] = "volume_non_traite"
 
     df["periode_decompte"] = inferred.where(has_inferred, llm)

@@ -360,3 +360,87 @@ Les imputations viennent du rang pour 209 lignes, du volume borné à 14 heures 
 | **Total** | **1 150** |
 
 La raison `rang_hors_bande` n'affecte plus aucune ligne en 2018 depuis l'étape 13 : la bande hebdomadaire couvre 49 heures et les valeurs de 209 à 399 heures des chaînes à plus de 208 heures sont annuelles (R2b).
+
+## Étape 14 — Résolution des volumes seuls (règles de haute confiance, approuvées le 2026-12-10)
+
+**Contexte** : après l'étape 13, 59 lignes de 2018 restent ambiguës avec la raison `volume_non_traite` : elles ne portent qu'un volume (ni rang, ni période LLM) et aucun signal d'étape 12/13 ne tranche. Sur les huit années 2018–2025, un audit ligne à ligne a mis en évidence des signaux supplémentaires sans faux positif constaté. Les règles ci-dessous s'appliquent dans `add_periode_decompte`, après les règles d'étapes 12 et 13, aux lignes sans rang (y compris celles dont le rang a été vidé comme recopie à l'étape 12 : la lecture volume y est déjà confirmée et la question de la période est la même). Elles ne s'appliquent jamais aux lignes qui portent encore un rang.
+
+**Principe physique** : le volume ne compte que les heures supplémentaires, contrairement au rang qui inclut les heures légales. Le volume maximal est donc d'environ 25 heures par semaine (semaine de 60 heures) et d'environ 108 heures par mois (25 h × 52/12). Les bandes d'heures travaillées de l'étape 12 (120–208, 800–1248, ≥ 1400) ne s'appliquent pas aux volumes seuls. D'où : un volume de 49 heures ou moins est compatible avec l'hebdomadaire ; au-delà de 108 heures, l'hebdomadaire est exclu ; au-delà de 208 heures, le mensuel est exclu (un mois ne contient pas plus de 208 heures travaillées) ; entre 108 et 208 heures, la valeur `mensuel` du LLM est protégée car elle correspond au plus souvent à un horaire contractuel mensualisé (151,67 = 35 h × 52/12, 169 = 39 h, 186 = 43 h), pas à un compteur d'heures supplémentaires.
+
+**Tournure de comptage annuel** : les expressions suivantes dans la citation indiquent un compteur annuel : « durée annuelle », « contingent annuel », « plafond annuel », « cap annuel », « heures par an », « heures annuelles », « sur/dans l'année » (sauf suivi d'une année à quatre chiffres), « l'année civile », « l'exercice ». Les deux formes d'apostrophe (U+2019 et ASCII) sont gérées.
+
+**V1 — Seuil annuel de la ligne** : **Décision** : un volume seul sans période LLM dont la période du seuil est `annuel` ou `contingent_annuel` est un compteur annuel : le seuil de la ligne dédoublonne les documents qui fixent à la fois un seuil hebdomadaire et un contingent annuel. `annuel` est imputé (source `periode_seuil`). En 2018 : 24 lignes (89 sur 2018–2025).
+
+**V2 — Seuil hebdomadaire de la ligne** : **Décision** : un volume seul sans période LLM dont la période du seuil est `hebdomadaire` et dont la plus grande borne ne dépasse pas 49 heures est un compteur hebdomadaire. `hebdomadaire` est imputé (source `periode_seuil`). La borne de 49 heures exclut les 18 lignes (sur huit années) où le compteur est annuel mais dont le seuil a été extrait hebdomadairement : elles restent en relecture. En 2018 : 29 lignes, toutes des paliers ouverts `1→` ou `9→` de l'échelle hebdomadaire (876 sur 2018–2025).
+
+**V3 — Palier ouvert 9→ de l'échelle légale** : **Décision** : un palier ouvert `9→` sans seuil ni tournure de comptage annuel est le second palier de l'échelle statutaire 125 %/150 % (l'échelle des huit premières heures), lue comme volume. `hebdomadaire` est imputé (source `volume_hebdo`). En 2018 : 46 lignes (493 sur 2018–2025), toutes vérifiées sur les citations (« 25 % pour les huit premières heures et 50 % au-delà »).
+
+**V4 — Tournure de comptage annuel en citation** : **Décision** : un volume seul sans période LLM dont la citation contient une tournure de comptage annuel (cf. principe ci-dessus) est un compteur annuel. `annuel` est imputé (source `citation_annuelle`). En 2018 : 10 lignes (97 sur 2018–2025).
+
+**R4c — Valeur LLM contredite par une tournure annuelle** : **Décision** : une ligne sans rang dont la valeur LLM est `hebdomadaire` ou `mensuel`, dont la plus grande borne du volume dépasse 49 heures et dont la citation contient une tournure de comptage annuel, est corrigée `annuel` (source `citation_annuelle`). La borne de 49 heures protège les compteurs hebdomadaires légitimes (par exemple « les 8 premières heures du contingent annuel »). En 2018 : 1 ligne, A07518031808 (1→220 heures, « dans la limite du contingent annuel », LLM `hebdomadaire`) (6 lignes sur 2018–2025).
+
+**R4a — Volume au-delà de 208 heures** : **Décision** : une ligne sans rang dont la valeur LLM est `hebdomadaire` ou `mensuel` et dont la plus grande borne du volume est dans l'intervalle (208, 800], sans cycle de « N semaines » dans la citation, est corrigée `annuel` (source `volume_annuel`). En 2018 : aucune ligne (7 sur 2018–2025, par exemple T07722007953 de 2022 : paliers 1→220, 221→239, 240→259, 260→). Les valeurs `trimestriel` et `semestriel` ne sont jamais corrigées par le volume : la zone (208, 800] a été vérifiée sur les huit années et ne contient aucune ligne de ces valeurs ; elles restent ambiguës (`trimestriel_non_confirme`) ou conservées, comme avant.
+
+**R4b — Valeur hebdomadaire au-delà de 108 heures** : **Décision** : une ligne sans rang dont la valeur LLM est `hebdomadaire` et dont la plus grande borne du volume est dans l'intervalle (108, 208], sans cycle de « N semaines », est corrigée `annuel` (source `volume_annuel`) : le volume maximal hebdomadaire est d'environ 25 heures. Les valeurs `mensuel` de cet intervalle ne sont pas corrigées (lissage mensuel de l'horaire contractuel, cf. principe physique). En 2018 : aucune ligne (3 sur 2018–2025).
+
+**R4d — Valeur hebdomadaire entre 49 et 108 heures** : **Décision** : une ligne sans rang dont la valeur LLM est `hebdomadaire` et dont la plus grande borne du volume est dans l'intervalle (49, 108], sans cycle de « N semaines » ni tournure de comptage annuel, n'est ni corrigée ni conservée : une semaine ne peut pas comporter plus d'environ 25 heures supplémentaires, mais le mensuel n'est pas démontré (temps partiel possible). La ligne est renvoyée en relecture avec la raison `volume_hors_bande`. En 2018 : 2 lignes, T04418000012 (1→70 et 71→) (4 lignes sur 2018–2025, avec T06919004799 de 2019 : 1→80 et 81→).
+
+**Décision** : la période du seuil ne sert jamais à corriger une valeur LLM, seulement à imputer (V1, V2). Un audit sur les huit années a montré que « seuil hebdomadaire + valeur LLM longue » regorge de faux positifs : les paiements forfaitaires « par mois » (mensuel juste) et les annualisations « fin de période », « année civile » (annuel juste) cohabitent légitimement avec un seuil hebdomadaire. Aucune règle sûre n'en est tirée.
+
+### Résultat (2018)
+
+| Statut | Lignes |
+|---|---|
+| conservé | 938 |
+| corrigé | 60 |
+| imputé | 488 |
+| ambigu | 1 043 |
+| **Total des mentions** | **2 529** |
+
+### Corrections appliquées
+
+| Valeur LLM | Valeur retenue | Lignes |
+|---|---|---|
+| annuel | hebdomadaire | 25 |
+| mensuel | hebdomadaire | 21 |
+| trimestriel | hebdomadaire | 6 |
+| trimestriel | semestriel | 4 |
+| annuel | mensuel | 3 |
+| hebdomadaire | annuel | 1 |
+| **Total** | | **60** |
+
+Les corrections viennent de la base explicite pour 12 lignes, du rang pour 47 lignes et de la tournure annuelle en citation pour 1 ligne.
+
+### Imputations appliquées
+
+| Valeur imputée | Lignes |
+|---|---|
+| hebdomadaire | 434 |
+| annuel | 54 |
+| **Total** | **488** |
+
+Les imputations viennent du rang pour 209 lignes, du volume borné ou de l'échelle hebdomadaire pour 155 lignes, de la base explicite pour 60 lignes, de la période du seuil pour 53 lignes, de la tournure annuelle en citation pour 10 lignes et du contingent annuel pour 1 ligne.
+
+### Valeurs finales
+
+| Période de décompte | Mentions |
+|---|---|
+| hebdomadaire | 1 014 |
+| annuel | 405 |
+| mensuel | 63 |
+| semestriel | 4 |
+| non renseignée (ambiguë) | 1 043 |
+| **Total** | **2 529** |
+
+### File de relecture manuelle
+
+| Raison | Lignes |
+|---|---|
+| aucune valeur de rang ou de volume | 977 |
+| trimestriel non confirmé | 38 |
+| volume seul, pas encore traité | 15 |
+| rang copié depuis le volume | 7 |
+| rang inférieur à 15 heures | 3 |
+| volume hors bande hebdomadaire (R4d) | 2 |
+| copie indéterminée | 1 |
+| **Total** | **1 043** |
