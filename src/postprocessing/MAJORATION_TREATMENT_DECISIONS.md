@@ -288,3 +288,75 @@ Les 1 175 lignes ambiguës portent `periode_decompte_statut = "ambigu"` et une r
 La raison `basse_valeur` (rang de début entre 14 et 24 heures sans signal de haute confiance) n'affecte aucune ligne en 2018 : les paliers concernés y sont soit des recopies, soit supprimés en amont. Elle peut apparaître sur les autres années.
 
 Pour reprendre la table, il suffit de filtrer sur `periode_decompte_statut == "ambigu"` et de renseigner `periode_decompte` manuellement. Les lignes `aucune_mention` sont hors de cette file : elles n'ont aucune mention à traiter.
+
+## Étape 13 — Résolution des ambiguïtés résiduelles (règles de haute confiance, approuvées le 2026-12-10)
+
+**Contexte** : après l'étape 12, 1 175 lignes de 2018 restent ambiguës. Un audit des fichiers 2018–2025 a mis en évidence quatre signaux robustes, sans faux positif constaté. Les règles ci-dessous sont appliquées dans `add_periode_decompte`, après les règles d'étape 12.
+
+**R1 — Échelle légale hebdomadaire** : **Décision** : un palier sans période LLM et sans volume, dont le rang est le premier palier de l'échelle légale hebdomadaire — `1→8` ou `9→` (borne haute absente) — est l'échelle statutaire 125 %/150 % lue comme rang. Le rang est transféré dans le volume et la ligne est imputée `hebdomadaire` (source `volume_hebdo`, via la règle du volume borné à 14 heures). Les autres rangs sous 15 heures (par exemple `9→17`) restent ambiguës (`rang_sous_15`). En 2018 : 9 lignes (76 sur 2018–2025).
+
+**R2a — Bande hebdomadaire étendue à 49 heures** : **Décision** : la bande hebdomadaire devient 24→49 heures. Un rang de 49 est le compteur « au-delà de 48 heures » de la semaine de 48 h (48 + 1), pas une valeur hors bande. En 2018 : 1 ligne imputée (T05018000332) et 3 lignes déjà résolues par le LLM (`hebdomadaire`) voient leur source réattribuée de `llm` à `rang`.
+
+**R2b — Chaîne de paliers au-dessus de 208 heures** : **Décision** : un mois ne peut pas contenir plus de 208 heures (48 h/semaine × 52/12). Dans la même mention (référence + citation), si la plus grande borne de la chaîne de paliers est dans l'intervalle (208, 800] et que la citation ne mentionne pas de cycle de « N semaines », chaque palier de la chaîne dont une borne dépasse 119 heures est imputé ou corrigé `annuel`. La règle s'applique aussi aux lignes dont la bande mensuelle (120→208 h) avait imputé `mensuel` : l'argument physique prime sur la bande. En 2018 : 15 lignes devenues annuelles (chaîne 175→320 h de T04418000157, chaîne de T07519007530, chaînes de T04319000335 et palier 341 h de T08518000003, palier 131→250 h de T05718000225, et les volumes seuls de T02118000336, T02518000470 et T07519008891).
+
+**R2c — Cycle de N semaines n'est pas mensuel** : **Décision** : la bande mensuelle n'est pas appliquée quand la citation mentionne explicitement un cycle multi-semaines (« N semaines », dont deux, quatre, cinq, huit, treize) : une base de 4 ou 5 semaines (140 ou 175 heures) tombe dans la bande mensuelle sans être un mois. La ligne retombe sur la valeur LLM s'il y en a une (conservée), sinon elle reste ambiguë. En 2018 : aucune ligne ; sur 2018–2025 la règle protège environ 50 lignes qui auraient été corrigées ou imputées `mensuel` à tort (par exemple T06224061155 de 2024, « 4 semaines x 8 heures »).
+
+**R3 — Contingent annuel** : **Décision** : une copie non résolue dont le rang est exactement l'heure au-dessus du seuil de déclenchement (`rang_debut = seuil + 1`), avec un seuil supérieur à 49 heures, et dont le document mentionne « contingent » (citation de n'importe quel palier) ou dont la période du seuil est `contingent_annuel`, est un compteur de contingent annuel. Le rang est vidé, le volume est conservé, et `annuel` est imputé avec la source `contingent_annuel`. La garde `seuil > 49` exclut le compteur hebdomadaire « 49 = 48 + 1 ». En 2018 (et sur les huit années) : 2 lignes, T08518000003 (201/200, « contingent » dans le document) et T02618000068 (221/220, seuil `contingent_annuel`). La ligne similaire T02119000706 (141/140, « période de 4 semaine », sans contingent) reste correctement en relecture.
+
+### Résultat (2018)
+
+| Statut | Lignes |
+|---|---|
+| conservé | 941 |
+| corrigé | 59 |
+| imputé | 379 |
+| ambigu | 1 150 |
+| **Total des mentions** | **2 529** |
+
+### Corrections appliquées
+
+| Valeur LLM | Valeur retenue | Lignes |
+|---|---|---|
+| annuel | hebdomadaire | 25 |
+| mensuel | hebdomadaire | 21 |
+| trimestriel | hebdomadaire | 6 |
+| trimestriel | semestriel | 4 |
+| annuel | mensuel | 3 |
+| **Total** | | **59** |
+
+Les corrections viennent de la base explicite pour 12 lignes et du rang pour 47 lignes.
+
+### Imputations appliquées
+
+| Valeur imputée | Lignes |
+|---|---|
+| hebdomadaire | 359 |
+| annuel | 20 |
+| **Total** | **379** |
+
+Les imputations viennent du rang pour 209 lignes, du volume borné à 14 heures pour 109 lignes, de la base explicite pour 60 lignes et du contingent annuel pour 1 ligne.
+
+### Valeurs finales
+
+| Période de décompte | Mentions |
+|---|---|
+| hebdomadaire | 942 |
+| annuel | 370 |
+| mensuel | 63 |
+| semestriel | 4 |
+| non renseignée (ambiguë) | 1 150 |
+| **Total** | **2 529** |
+
+### File de relecture manuelle
+
+| Raison | Lignes |
+|---|---|
+| aucune valeur de rang ou de volume | 977 |
+| rang copié depuis le volume | 72 |
+| volume seul, pas encore traité | 59 |
+| trimestriel non confirmé | 38 |
+| rang inférieur à 15 heures | 3 |
+| copie indéterminée | 1 |
+| **Total** | **1 150** |
+
+La raison `rang_hors_bande` n'affecte plus aucune ligne en 2018 depuis l'étape 13 : la bande hebdomadaire couvre 49 heures et les valeurs de 209 à 399 heures des chaînes à plus de 208 heures sont annuelles (R2b).

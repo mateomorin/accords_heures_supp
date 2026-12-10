@@ -63,6 +63,8 @@ PATTERN_PART_TIME_WEEKLY = (
     r"[^.;:\n]{0,25}?"
     r"\b(?:hebdomadaires?|par semaine|chaque semaine|hebdo)\b"
 )
+PATTERN_WEEKLY_CYCLE = r"(?i)\b(?:\d+|deux|quatre|cinq|huit|treize)\s+semaines?\b"
+PATTERN_ANNUAL_HOURS = r"(?i)heures?\s+annuelles?"
 
 
 def _contains(series: pd.Series, pattern: str) -> pd.Series:
@@ -250,7 +252,7 @@ def _period_from_work_hours(value: float) -> str | None:
     """Return the high-confidence period of a worked-hours count."""
     if pd.isna(value):
         return None
-    if 24 <= value <= 48:
+    if 24 <= value <= 49:
         return "hebdomadaire"
     if 120 <= value <= 208:
         return "mensuel"
@@ -336,6 +338,12 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     the other: tier chains and wording decide which one, then the usual legal
     bases are used as a last positive check. A quarterly band stays unresolved.
     A bounded overtime volume of at most 14 hours is weekly.
+
+    First tiers of the legal weekly scale (1-8 then 9+) are moved to the volume
+    and read as weekly. A mensuel band on a multi-week cycle is not monthly.
+    Tiers of a chain that exceeds 208 hours, and mensuel tiers that explicitly
+    count annual hours, are annual. An unresolved copy starting one hour above
+    the threshold of a contingent is annual.
     """
     df = df.copy()
     llm = df["periode_decompte"].copy()
@@ -362,10 +370,35 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     text_rank = copied & ~clear_rank & _copy_text_is_rank(citations)
     base_rank = copied & ~clear_rank & ~text_rank & _rank_after_known_base(df)
     clear_volume = text_rank | base_rank
-    unresolved_copy = copied & ~clear_rank & ~clear_volume
 
-    df.loc[clear_rank, ["rang_debut", "rang_fin"]] = np.nan
+    doc_contingent = _contains(df["citation_exacte"], r"(?i)contingent").groupby(
+        df["reference"]
+    ).transform("any")
+    contingent_annual = (
+        copied
+        & ~clear_rank
+        & ~clear_volume
+        & (df["seuil_declenchement"] > 49)
+        & (df["rang_debut"] == df["seuil_declenchement"] + 1)
+        & (doc_contingent | df["periode_seuil"].eq("contingent_annuel"))
+    )
+    unresolved_copy = copied & ~clear_rank & ~clear_volume & ~contingent_annual
+
+    df.loc[clear_rank | contingent_annual, ["rang_debut", "rang_fin"]] = np.nan
     df.loc[clear_volume, ["volume_heures_debut", "volume_heures_fin"]] = np.nan
+
+    ladder = (
+        llm.isna()
+        & df["volume_heures_debut"].isna()
+        & df["volume_heures_fin"].isna()
+        & (
+            ((df["rang_debut"] == 1) & (df["rang_fin"] == 8))
+            | ((df["rang_debut"] == 9) & df["rang_fin"].isna())
+        )
+    )
+    df.loc[ladder, "volume_heures_debut"] = df.loc[ladder, "rang_debut"]
+    df.loc[ladder, "volume_heures_fin"] = df.loc[ladder, "rang_fin"]
+    df.loc[ladder, ["rang_debut", "rang_fin"]] = np.nan
 
     base_start = df["rang_debut"] - df["volume_heures_debut"]
     base_end = df["rang_fin"] - df["volume_heures_fin"]
@@ -416,11 +449,46 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     inferred.loc[unresolved_copy] = None
     source.loc[unresolved_copy] = None
 
+    weekly_cycle = citations.str.contains(PATTERN_WEEKLY_CYCLE, regex=True)
+    not_month = (inferred == "mensuel") & weekly_cycle
+    inferred.loc[not_month] = None
+    source.loc[not_month] = None
+
     volume_weekly = (
         inferred.isna() & llm.isna() & df["rang_debut"].isna() & _small_volume_is_weekly(df)
     )
     inferred.loc[volume_weekly] = "hebdomadaire"
     source.loc[volume_weekly] = "volume_hebdo"
+
+    ladder_weekly = inferred.isna() & ladder
+    inferred.loc[ladder_weekly] = "hebdomadaire"
+    source.loc[ladder_weekly] = "volume_hebdo"
+
+    contingent_mask = inferred.isna() & contingent_annual
+    inferred.loc[contingent_mask] = "annuel"
+    source.loc[contingent_mask] = "contingent_annuel"
+
+    tier_max = pd.concat(
+        [
+            df["rang_debut"],
+            df["rang_fin"],
+            df["volume_heures_debut"],
+            df["volume_heures_fin"],
+        ],
+        axis=1,
+    ).max(axis=1)
+    chain_max = tier_max.groupby([df["reference"], df["citation_exacte"]]).transform("max")
+    annual_chain = (
+        (chain_max > 208) & (chain_max <= 800) & ~weekly_cycle & (tier_max > 119)
+    )
+    annual_wording = (
+        citations.str.contains(PATTERN_ANNUAL_HOURS, regex=True) & (tier_max > 119)
+    )
+    annual_tier = (annual_chain | annual_wording) & (
+        (inferred == "mensuel") | (inferred.isna() & llm.isna())
+    )
+    inferred.loc[annual_tier] = "annuel"
+    source.loc[annual_tier & source.isna()] = "rang"
 
     has_llm = llm.notna()
     has_inferred = inferred.notna()

@@ -12,6 +12,7 @@ def _row(**overrides):
         "citation_exacte": "",
         "periode_decompte": np.nan,
         "seuil_declenchement": np.nan,
+        "periode_seuil": np.nan,
         "rang_debut": np.nan,
         "rang_fin": np.nan,
         "volume_heures_debut": np.nan,
@@ -173,6 +174,24 @@ def test_contingent_wording_clears_the_rank():
     assert pd.isna(result.loc[0, "rang_debut"])
     assert pd.isna(result.loc[0, "rang_fin"])
     assert result.loc[0, "volume_heures_debut"] == 221
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_source"] == "rang"
+
+
+def test_copied_rank_below_the_annual_band_keeps_its_reason():
+    result = _treat(
+        _row(
+            rang_debut=121,
+            rang_fin=140,
+            volume_heures_debut=121,
+            volume_heures_fin=140,
+            citation_exacte=(
+                "de la 121ème heure supplémentaire jusqu'à la 140ème heure supplémentaire"
+            ),
+        )
+    )
+    assert pd.isna(result.loc[0, "rang_debut"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
     assert result.loc[0, "periode_decompte_source"] == "rang_copie"
 
 
@@ -375,16 +394,50 @@ def test_rank_48_is_weekly():
     assert result.loc[0, "periode_decompte"] == "hebdomadaire"
 
 
+def test_rank_49_is_weekly():
+    result = _treat(_row(rang_debut=49))
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+    assert result.loc[0, "periode_decompte_source"] == "rang"
+
+
 def test_base_below_24_is_ambiguous():
     result = _treat(_row(rang_debut=100, volume_heures_debut=80))
     assert pd.isna(result.loc[0, "periode_decompte"])
     assert result.loc[0, "periode_decompte_statut"] == "ambigu"
 
 
-def test_rank_of_nine_is_not_a_worked_hours_rank():
+def test_ladder_first_tier_is_moved_to_the_volume_and_weekly():
+    result = _treat(_row(rang_debut=1, rang_fin=8))
+    assert pd.isna(result.loc[0, "rang_debut"])
+    assert pd.isna(result.loc[0, "rang_fin"])
+    assert result.loc[0, "volume_heures_debut"] == 1
+    assert result.loc[0, "volume_heures_fin"] == 8
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+    assert result.loc[0, "periode_decompte_source"] == "volume_hebdo"
+
+
+def test_ladder_open_tier_is_weekly():
     result = _treat(_row(rang_debut=9))
-    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert pd.isna(result.loc[0, "rang_debut"])
+    assert result.loc[0, "volume_heures_debut"] == 9
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+
+
+def test_ladder_second_tier_is_not_moved():
+    result = _treat(_row(rang_debut=9, rang_fin=17))
+    assert result.loc[0, "rang_debut"] == 9
     assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "rang_sous_15"
+
+
+def test_ladder_with_an_llm_value_is_not_moved():
+    result = _treat(_row(rang_debut=1, rang_fin=8, periode_decompte="hebdomadaire"))
+    assert result.loc[0, "rang_debut"] == 1
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
 
 
 def test_out_of_band_rank_is_ambiguous():
@@ -393,15 +446,203 @@ def test_out_of_band_rank_is_ambiguous():
     assert result.loc[0, "periode_decompte_statut"] == "ambigu"
 
 
-def test_quarterly_band_is_left_ambiguous():
+def test_quarterly_band_without_llm_is_annual():
     result = _treat(_row(rang_debut=455))
-    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+    assert result.loc[0, "periode_decompte_source"] == "rang"
+
+
+def test_quarterly_band_with_a_llm_value_is_left_ambiguous():
+    result = _treat(_row(rang_debut=455, periode_decompte="trimestriel"))
     assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "trimestriel_non_confirme"
 
 
 def test_rank_above_2200_is_annual():
     result = _treat(_row(rang_debut=2233))
     assert result.loc[0, "periode_decompte"] == "annuel"
+
+
+def test_tier_chain_above_two_hundred_eight_is_annual():
+    result = _treat(
+        _row(
+            reference="TCHAIN",
+            citation_exacte="jusqu'à la limite de 320 heures",
+            rang_debut=175,
+            rang_fin=224,
+        ),
+        _row(
+            reference="TCHAIN",
+            citation_exacte="jusqu'à la limite de 320 heures",
+            rang_debut=225,
+            rang_fin=274,
+        ),
+        _row(
+            reference="TCHAIN",
+            citation_exacte="jusqu'à la limite de 320 heures",
+            rang_debut=275,
+            rang_fin=320,
+        ),
+    )
+    assert result["periode_decompte"].tolist() == ["annuel", "annuel", "annuel"]
+    assert result["periode_decompte_statut"].tolist() == ["impute", "impute", "impute"]
+    assert result["periode_decompte_source"].tolist() == ["rang", "rang", "rang"]
+
+
+def test_tier_chain_below_two_hundred_eight_stays_mensuel():
+    result = _treat(
+        _row(
+            reference="TCHAIN",
+            citation_exacte="jusqu'à la limite de 200 heures",
+            rang_debut=151.67,
+            rang_fin=200,
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "mensuel"
+
+
+def test_mensual_llm_tier_in_annual_chain_is_corrected():
+    result = _treat(
+        _row(
+            reference="TCHAIN",
+            citation_exacte="jusqu'à la limite de 350 heures",
+            rang_debut=200,
+            rang_fin=250,
+            periode_decompte="mensuel",
+        ),
+        _row(
+            reference="TCHAIN",
+            citation_exacte="jusqu'à la limite de 350 heures",
+            rang_debut=251,
+            rang_fin=350,
+        ),
+    )
+    assert result["periode_decompte"].tolist() == ["annuel", "annuel"]
+    assert result["periode_decompte_statut"].tolist() == ["corrige", "impute"]
+
+
+def test_mensual_tier_with_annual_hours_wording_is_annual():
+    result = _treat(
+        _row(
+            rang_debut=131,
+            rang_fin=220,
+            citation_exacte="de la 131e heure annuelle à la 220e heure annuelle",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_source"] == "rang"
+
+
+def test_monthly_band_on_a_four_week_cycle_is_not_monthly():
+    result = _treat(
+        _row(
+            rang_debut=151.67,
+            citation_exacte="sur une période de 4 semaines",
+        )
+    )
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+
+
+def test_four_week_chain_is_not_annual():
+    result = _treat(
+        _row(
+            rang_debut=141,
+            rang_fin=220,
+            citation_exacte="au-delà de la 140ème heure sur une période de 4 semaines",
+        )
+    )
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+
+
+def test_monthly_band_on_a_four_week_cycle_keeps_an_annual_llm_value():
+    result = _treat(
+        _row(
+            rang_debut=151.67,
+            periode_decompte="annuel",
+            citation_exacte="sur une période de 4 semaines",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+
+
+def test_monthly_band_on_a_four_week_cycle_with_quarterly_llm_stays_ambiguous():
+    result = _treat(
+        _row(
+            rang_debut=151.67,
+            periode_decompte="trimestriel",
+            citation_exacte="sur une période de 4 semaines",
+        )
+    )
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "trimestriel_non_confirme"
+
+
+def test_copy_one_above_contingent_threshold_is_annual():
+    result = _treat(
+        _row(
+            reference="TCONT",
+            citation_exacte="le contingent annuel est fixé à 200 heures",
+            rang_debut=201,
+            volume_heures_debut=201,
+            seuil_declenchement=200,
+        ),
+        _row(
+            reference="TCONT",
+            citation_exacte="au-delà de la 200ème heure",
+            rang_debut=201,
+            volume_heures_debut=201,
+            seuil_declenchement=200,
+        ),
+    )
+    assert pd.isna(result.loc[1, "rang_debut"])
+    assert result.loc[1, "volume_heures_debut"] == 201
+    assert result.loc[1, "periode_decompte"] == "annuel"
+    assert result.loc[1, "periode_decompte_statut"] == "impute"
+    assert result.loc[1, "periode_decompte_source"] == "contingent_annuel"
+
+
+def test_copy_above_a_contingent_seuil_is_annual():
+    result = _treat(
+        _row(
+            rang_debut=221,
+            volume_heures_debut=221,
+            seuil_declenchement=220,
+            periode_seuil="contingent_annuel",
+            citation_exacte="au-delà de la 220ème heure",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_source"] == "contingent_annuel"
+
+
+def test_copy_one_above_threshold_without_contingent_stays_ambiguous():
+    result = _treat(
+        _row(
+            rang_debut=201,
+            volume_heures_debut=201,
+            seuil_declenchement=200,
+            citation_exacte="au-delà de la 200ème heure",
+        )
+    )
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "copie_indeterminee"
+
+
+def test_copy_one_above_a_weekly_threshold_stays_ambiguous():
+    result = _treat(
+        _row(
+            rang_debut=49,
+            volume_heures_debut=49,
+            seuil_declenchement=48,
+            citation_exacte="au-delà de la 48ème heure",
+        )
+    )
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "copie_indeterminee"
 
 
 def test_existing_value_is_conserved_without_high_confidence_evidence():
