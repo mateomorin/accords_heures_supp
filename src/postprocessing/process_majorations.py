@@ -276,6 +276,27 @@ def drop_non_overtime_premiums(df: pd.DataFrame) -> pd.DataFrame:
     return df.drop(index=to_drop[to_drop].index).reset_index(drop=True)
 
 
+def normalize_majoration_units(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Normalize total rates written as percentages into coefficients.
+
+    A rate above 100 is the total remuneration stated as a share of the hourly
+    wage ("125 % du taux horaire", "1 h 15 de repos par heure") and is stored
+    as a coefficient (125 -> 1.25). A decimal rate between 1 and 2 stored as a
+    percentage is the same total written as a decimal ("1,25 %") and is only
+    re-typed. A rate of 100 is ambiguous ("majorée de 100 %" doubles the wage,
+    "payées à 100 %" keeps it) and is left untouched, as are euro amounts.
+    """
+    df = df.copy()
+    taux = df["taux_valeur"]
+    total = taux.notna() & (taux > 100) & df["type_majoration"].isin(["pourcentage", "coefficient"])
+    df.loc[total, "taux_valeur"] = taux.loc[total] / 100
+    df.loc[total, "type_majoration"] = "coefficient"
+    decimal = taux.notna() & taux.gt(1) & taux.le(2) & df["type_majoration"].eq("pourcentage")
+    df.loc[decimal, "type_majoration"] = "coefficient"
+    return df
+
+
 def _period_from_work_hours(value: float) -> str | None:
     """Return the high-confidence period of a worked-hours count."""
     if pd.isna(value):
@@ -745,6 +766,7 @@ def process_year(year: int) -> pd.DataFrame:
     df = add_period_seuil(df)
     df = drop_intraday_and_part_time_tiers(df)
     df = drop_non_overtime_premiums(df)
+    df = normalize_majoration_units(df)
     df = add_periode_decompte(df)
     result = pd.concat([df, no_mention], ignore_index=True)
     no_mention_rows = result["nature"] == NO_MENTION_NATURE

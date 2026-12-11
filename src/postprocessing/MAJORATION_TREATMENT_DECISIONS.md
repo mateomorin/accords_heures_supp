@@ -490,3 +490,49 @@ Les imputations viennent du rang pour 209 lignes, du volume borné ou de l'éche
 | volume hors bande hebdomadaire (R4d) | 2 |
 | copie indéterminée | 1 |
 | **Total** | **1 035** |
+
+## Étape 16 — Normalisation des unités de majoration (U1/U2, approuvée le 2026-12-11)
+
+**Contexte** : un taux de majoration **total** (« 125 % du taux horaire », « payées à 150 % », « les heures sont doublées ») est la rémunération complète exprimée en part du taux de base — c'est un coefficient (×1,25), pas un pourcentage d'appoint. L'LLM enregistre ces taux dans `taux_valeur` avec leur écriture source (`125`, `150`, `200`) et `type_majoration = "pourcentage"`. Un second défaut typé, même sémantique : les totaux écrits en décimal (« 1,25 % ») sont saisis avec la valeur juste (`1.25`) mais le type `pourcentage` au lieu de `coefficient`.
+
+**Audit** : un scan sur les huit années de toutes les lignes brutes avec `taux_valeur > 100` (831 lignes au final) et une relecture des citations : toutes sont des taux totaux (« 125 % du taux horaire », « majorées de 50 % » ne se présente jamais sous la forme « majorées **de** 125 % » ; « doublées » = 200 ; « 1 h 15 de repos par heure » = 133). Aucune majoration d'appoint réelle n'excède 100, le seuil est donc sûr. Les 7 lignes déjà typées `coefficient` mais > 100 (115, 125×2, 127, 150, 200×2) sont le même cas : valeur enregistrée en pourcentage, type déjà juste.
+
+**Décision U1** : une ligne avec `taux_valeur > 100` (strict) et `type_majoration` dans {`pourcentage`, `coefficient`} reçoit `taux_valeur /= 100` et `type_majoration = "coefficient"`. Deux exclusions :
+- `forfait_euro` est exclu — ses valeurs (200, 382,70, 600, 720) sont des montants en euros, pas des parts de taux ;
+- `taux_valeur == 100` est laissé tel quel — ambigü sans relecture de la citation (« majorées **de** 100 % » double le taux de base ; « payées **à** 100 % » le conserve).
+
+**Décision U2** : une ligne avec `1 < taux_valeur ≤ 2` et `type_majoration = "pourcentage"` reçoit `type_majoration = "coefficient"` (valeur inchangée : c'est le total écrit en décimal, la valeur est déjà bonne).
+
+**Implémentation** : nouvelle étape `normalize_majoration_units`, placée après `drop_non_overtime_premiums` et avant `add_periode_decompte` (l'unité du taux n'influence pas la période de décompte).
+
+**Note** : le drop des paliers de valeur non-HS (B2 : nuit, forfait en euros, dimanche/férié, créneaux horaires, COR, repos TRM — 27 paliers sur 13 références en 2018) a été audité et sa sortie du dataset **annulée** : ces paliers sont conservés.
+
+### Résultat (2018)
+
+| Statut | Lignes |
+|---|---|
+| U1 (taux rééchelonné + retypé) | 85 |
+| U2 (retypage seul) | 0 |
+| **Total** | **85** |
+
+Répartition U1 2018 : 125 × 51 (dont 1 déjà `coefficient`), 150 × 24, 110 × 4, 120 × 2, 133 × 1, 166 × 2, 200 × 1. Valeurs finales : 1,1 / 1,2 / 1,25 / 1,33 / 1,5 / 1,66 / 2,0, toutes `coefficient`.
+
+### Résultat (2018–2025)
+
+| Année | U1 | U2 |
+|---|---|---|
+| 2018 | 85 | 0 |
+| 2019 | 79 | 0 |
+| 2020 | 123 | 2 |
+| 2021 | 105 | 4 |
+| 2022 | 131 | 0 |
+| 2023 | 107 | 1 |
+| 2024 | 89 | 0 |
+| 2025 | 112 | 5 |
+| **Total** | **831** | **12** |
+
+Valeurs U1 après rééchelonnement : 1,25 × 409 (dont 2 déjà `coefficient`), 1,5 × 266 (dont 1), 2,0 × 38 (dont 2), 1,1 × 40, 1,33 × 8, 1,2 × 8, 1,35 × 8, 1,15 × 7 (dont 1), 1,3 × 7, 1,75 × 7, 1,4 × 6, 2,25 × 6, 2,5 × 5, 1,6 × 4, 1,12 × 2, 1,66 × 2, 1,18 / 1,27 / 1,4285 / 1,45 / 1,62 / 2,75 / 3,0 / 5,0 × 1 chacune. U2 : 1,25 × 6, 1,5 × 5, 2,0 × 1 (retypage seul).
+
+### Vérification
+
+A/B sur 2018 (patch identité de `normalize_majoration_units` contre le pipeline réel) : seules `taux_valeur` (85 lignes) et `type_majoration` (84 lignes) diffèrent, aucune autre colonne, aucune ligne ajoutée ou retirée.
