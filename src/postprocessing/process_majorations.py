@@ -70,6 +70,15 @@ PATTERN_ANNUAL_COUNT = (
     r"heures?\s+par\s+an|heures?\s+annuelles?|"
     r"(?:sur|dans)\s+l?\s*['\u2019]ann[ée]e(?!\s*\d{4})|['\u2019]ann[ée]e\s+civile|['\u2019]exercice)"
 )
+PATTERN_NON_OVERTIME = (
+    r"(?i)(?:entre\s+\d{1,2}\s+h(?:eures?)?\s+et\s+\d{1,2}"
+    r"|de\s+minuit\s+[àa]\s+\d{1,2}|\bminuit\b"
+    r"|\bnocturn|\bde\s+nuit\b"
+    r"|\bweek\s?-?ends?\b|jour\s+f[ée]ri[ée]s?|\bsamedi\b|\bdimanche\b"
+    r"|poste\s+major|demande\s+de\s+poste"
+    r"|forfait\s+(?:en\s+)?jours?|1/22|1/26|journ[ée]e\s+travaill|salaire\s+journalier"
+    r"|heures?\s+compl[ée]mentaires|temps\s+partiel)"
+)
 
 
 def _contains(series: pd.Series, pattern: str) -> pd.Series:
@@ -250,6 +259,20 @@ def drop_intraday_and_part_time_tiers(df: pd.DataFrame) -> pd.DataFrame:
     intraday = low_rank & citations.str.contains(PATTERN_INTRADAY, regex=True)
     part_time = low_rank & citations.map(_citation_has_part_time_weekly)
     to_drop = intraday | part_time
+    return df.drop(index=to_drop[to_drop].index).reset_index(drop=True)
+
+
+def drop_non_overtime_premiums(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop value-less premiums of special schedules that never speak of overtime."""
+    no_value = (
+        df[["rang_debut", "rang_fin", "volume_heures_debut", "volume_heures_fin"]]
+        .isna()
+        .all(axis=1)
+    )
+    overtime = _contains(df["citation_exacte"], PATTERN_OVERTIME) | _contains(
+        df["citation_exacte"], r"suppl[ée]mentaire"
+    )
+    to_drop = no_value & _contains(df["citation_exacte"], PATTERN_NON_OVERTIME) & ~overtime
     return df.drop(index=to_drop[to_drop].index).reset_index(drop=True)
 
 
@@ -721,6 +744,7 @@ def process_year(year: int) -> pd.DataFrame:
     df = drop_special_hours_mentions(df)
     df = add_period_seuil(df)
     df = drop_intraday_and_part_time_tiers(df)
+    df = drop_non_overtime_premiums(df)
     df = add_periode_decompte(df)
     result = pd.concat([df, no_mention], ignore_index=True)
     no_mention_rows = result["nature"] == NO_MENTION_NATURE

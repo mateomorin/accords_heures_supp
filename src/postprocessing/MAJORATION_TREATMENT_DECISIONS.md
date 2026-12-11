@@ -444,3 +444,49 @@ Les imputations viennent du rang pour 209 lignes, du volume borné ou de l'éche
 | volume hors bande hebdomadaire (R4d) | 2 |
 | copie indéterminée | 1 |
 | **Total** | **1 043** |
+
+## Étape 15 — Drop des majorations non-HS sans valeur (approuvée le 2026-12-11)
+
+**Contexte** : `application_globale` vaut `True` lorsque la majoration est à plat, sans palier, et s'applique quelle que soit la quantité d'heures déjà réalisées (« majorées à 25 % ») ; `False` lorsque le taux est conditionnel. Un examen des lignes sans valeur à taux conditionnel a révélé des majorations qui ne comptent pas d'heures supplémentaires : primes d'horaire particulier (bande horaire, nuit, week-end, jour férié, prime de poste), jours excédentaires d'un forfait en jours, heures complémentaires de temps partiel, et rappels généraux d'horaire.
+
+**Décision** : ces mentions ne sont pas des paliers de décompte d'heures supplémentaires ; elles sont sorties du dataset. Nouvelle étape `drop_non_overtime_premiums`, placée avant `add_periode_decompte`. Une ligne est droppée si elle n'a aucune valeur (ni rang, ni volume), si sa citation matche un motif de prime non-HS, et si elle ne mentionne aucune heure supplémentaire (le mot « supplémentaires » quelque part dans la citation, ou un match de `PATTERN_OVERTIME` : « heures supplémentaires », « HS », « h supp », « temps supplémentaire »). Les lignes avec palier ne sont jamais touchées, et une mention qui couvre à la fois heures complémentaires et supplémentaires est conservée.
+
+**Motifs de prime non-HS** (`PATTERN_NON_OVERTIME`) : bande horaire (« entre 22 heures et 5 heures », « de minuit à 6 heures », « minuit »), nuit (« nocturne », « de nuit »), week-end ou jour férié (« week-end », « jour férié », « samedi », « dimanche »), prime de poste (« poste majoré », « demande de poste »), forfait en jours (« forfait jour(s) », « 1/22ᵉ », « 1/26ᵉ », « journée travaillée », « salaire journalier »), temps partiel (« heures complémentaires », « temps partiel »).
+
+**Audit** : les 114 lignes droppées sur 2018–2025 ont été relues ligne à ligne ; aucune n'est une heure supplémentaire. Les schémas à double taux (« 25 %, ou 10 % pour les salariés à temps partiel ») sont tranchés ligne par ligne sur la citation de chaque ligne : la ligne 25 % sans mention de temps partiel est conservée, la ligne 10 % est droppée.
+
+### Résultat (2018)
+
+| Statut | Lignes |
+|---|---|
+| conservé | 937 |
+| corrigé | 60 |
+| imputé | 488 |
+| ambigu | 1 035 |
+| **Total des mentions** | **2 520** |
+
+9 lignes sont droppées en 2018 : 8 ambigües et 1 conservée (T04418000701, forfait en jours : « chaque journée travaillée en sus du forfait contractuel sera majorée de 10 % », valeur LLM `annuel`). Sur 2018–2025 : 114 lignes (9, 8, 11, 19, 12, 10, 24, 11 par année).
+
+### Valeurs finales
+
+| Période de décompte | Mentions |
+|---|---|
+| hebdomadaire | 1 014 |
+| annuel | 404 |
+| mensuel | 63 |
+| semestriel | 4 |
+| non renseignée (ambiguë) | 1 035 |
+| **Total** | **2 520** |
+
+### File de relecture manuelle
+
+| Raison | Lignes |
+|---|---|
+| aucune valeur de rang ou de volume | 969 |
+| trimestriel non confirmé | 38 |
+| volume seul, pas encore traité | 15 |
+| rang copié depuis le volume | 7 |
+| rang inférieur à 15 heures | 3 |
+| volume hors bande hebdomadaire (R4d) | 2 |
+| copie indéterminée | 1 |
+| **Total** | **1 035** |
