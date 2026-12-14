@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import sys
 
 import config
 from process_majorations import describe, process_year
@@ -36,9 +37,15 @@ def output_path(year: int) -> str:
 def main() -> None:
     """Process the requested years."""
     args = parse_args()
+    failed = []
     for year in args.years:
         logger.info("=== YEAR %d ===", year)
-        df = process_year(year)
+        try:
+            df = process_year(year, write_llm_cache=args.write)
+        except Exception as e:
+            logger.error("Year %d failed: %r", year, e)
+            failed.append(year)
+            continue
         logger.info("\n%s", describe(df))
         if args.write:
             path = output_path(year)
@@ -46,6 +53,9 @@ def main() -> None:
             logger.info("Wrote %d rows to %s", len(df), path)
         else:
             logger.info("No export: run again with --write to store year %d on S3.", year)
+    if failed:
+        logger.error("%d year(s) failed: %s — no export for them.", len(failed), failed)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

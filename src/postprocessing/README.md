@@ -1,6 +1,6 @@
 # Overtime premium post-processing
 
-Deterministic post-processing of the overtime premium mentions extracted by LLM. No LLM call happens here: every step is regex, threshold or group logic, and the rules applied are documented in `MAJORATION_TREATMENT_DECISIONS.md` in this directory.
+Post-processing of the overtime premium mentions extracted by LLM. Every step is regex, threshold or group logic, except the final RCC step, which asks the LLM to decide whether a mention that speaks of a compensatory rest (RCC / COR / recuperation) compensates overtime in rest time only or references a monetary premium. The rules applied are documented in `MAJORATION_TREATMENT_DECISIONS.md` in this directory.
 
 ## Input
 
@@ -22,10 +22,13 @@ One row per mention tier. Documents where the extraction found no mention at all
 - `periode_decompte` — period of the rank/volume, replaced by the high-confidence value when one exists. Ambiguous rows stay `NaN`.
 - `periode_decompte_statut` — `conserve`, `corrige`, `impute`, `ambigu` (or `aucune_mention`).
 - `periode_decompte_source` — evidence used (`base`, `base_fin`, `rang`, `rang_fin`, `volume_hebdo`, `periode_seuil`, `citation_annuelle`, `volume_annuel`, `contingent_annuel`, `llm`) or the ambiguity reason (`sans_valeur`, `rang_copie`, `volume_non_traite`, `volume_hors_bande`, `trimestriel_non_confirme`, `rang_sous_15`, `basse_valeur`, `rang_hors_bande`, `bande_trimestrielle`, `conflit_base`, `copie_indeterminee`).
+- `rcc_compensation_mode` — for the mentions that speak of a compensatory rest, the LLM decision: `pecuniaire` or `dual_substitution` (both kept). Mentions decided `in_natura` are dropped from the dataset.
 
 The LLM-provided columns are kept as is, except `periode_decompte` and the copied rank or volume values. When both bounds are equal, chain and wording rules decide which series is the copy and clear it; an unresolved copy keeps both series.
 
 Ambiguous rows are the manual-review queue: filter on `periode_decompte_statut == "ambigu"` and use `periode_decompte_source` to see why no period was assigned.
+
+The RCC step requires `LLM_API_URL`, `LLM_API_KEY` and `MLFLOW_TRACKING_URI` (see `.env.example`; the model defaults to `qwen4-35b-moe` and can be overridden with `LLM_MODEL`). Its decisions are cached on S3 under `s3://mateomorin/legifrance/extraction/majoration/post_processing/llm_cache/year=<year>/rcc_decisions.parquet`: the cache is read on every run and written only with `--write`.
 
 ## Usage
 
@@ -50,6 +53,8 @@ Useful options:
 
 ## Files
 
-- `config.py` — S3 filesystem and input/output locations
+- `config.py` — S3 filesystem, input/output locations and LLM settings
 - `process_majorations.py` — cleaning pipeline and descriptive statistics
+- `rcc_decision.py` — LLM decision of the RCC mentions (candidates, batches of ten, S3 cache, drop)
+- `prompts/rcc_decision/` — system and user prompts of the RCC decision
 - `main.py` — command line entry point

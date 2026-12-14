@@ -1,9 +1,10 @@
 """
-Deterministic post-processing of the extracted overtime premium mentions.
+Post-processing of the extracted overtime premium mentions.
 
 The cleaning reproduces the notebook work up to the period normalisation of the
 triggering threshold, then keeps documents without any extracted mention as a
-dedicated nature.
+dedicated nature. The final step asks the LLM to drop the mentions whose
+overtime compensation is rest time only (see rcc_decision.py).
 """
 
 import re
@@ -11,6 +12,7 @@ import re
 import config
 import numpy as np
 import pandas as pd
+from rcc_decision import drop_rcc_only_mentions
 
 NO_MENTION_NATURE = "aucune_mention"
 MANUAL_PERIOD = "a_reclasser_manuellement"
@@ -751,8 +753,15 @@ def add_period_seuil(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def process_year(year: int) -> pd.DataFrame:
-    """Run the full post-processing for one year."""
+def process_year(
+    year: int, drop_rcc_only: bool = True, write_llm_cache: bool = False
+) -> pd.DataFrame:
+    """
+    Run the full post-processing for one year.
+
+    The final step is the LLM decision that drops the RCC-only mentions; it is
+    cached on S3 and only written when `write_llm_cache` is set.
+    """
     raw = load_year(year)
     df, no_mention = split_mentions(raw)
     df = drop_undetailed_duplicates(df)
@@ -768,6 +777,8 @@ def process_year(year: int) -> pd.DataFrame:
     df = drop_non_overtime_premiums(df)
     df = normalize_majoration_units(df)
     df = add_periode_decompte(df)
+    if drop_rcc_only:
+        df = drop_rcc_only_mentions(df, year=year, write_cache=write_llm_cache)
     result = pd.concat([df, no_mention], ignore_index=True)
     no_mention_rows = result["nature"] == NO_MENTION_NATURE
     result.loc[no_mention_rows, "periode_decompte_statut"] = "aucune_mention"

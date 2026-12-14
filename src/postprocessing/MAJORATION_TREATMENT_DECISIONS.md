@@ -536,3 +536,42 @@ Valeurs U1 après rééchelonnement : 1,25 × 409 (dont 2 déjà `coefficient`),
 ### Vérification
 
 A/B sur 2018 (patch identité de `normalize_majoration_units` contre le pipeline réel) : seules `taux_valeur` (85 lignes) et `type_majoration` (84 lignes) diffèrent, aucune autre colonne, aucune ligne ajoutée ou retirée.
+
+## Étape 17 — Drop des mentions RCC en in natura (décision LLM, approuvée le 2026-12-14)
+
+**Contexte** : certaines mentions prévoient pour les heures supplémentaires une contrepartie exclusivement en temps de repos (repos compensateur de remplacement, contrepartie obligatoire en repos, récupération) plutôt qu'un paiement majoré. Ces mentions ne comptent pas de majoration pécuniaire et sortent du dataset. La discrimination in natura / pécuniaire par regex est abandonnée (trop d'ambiguïtés sur les boilerplates « outre aux majorations légales, à une COR ») ; la décision est prise par un LLM, mention par mention.
+
+**Pré-filtre** : une mention est candidate si sa `citation_exacte` matche le marqueur RCC (« repos compensat… », « repos de remplacement », « contrepartie (obligatoire) en repos », « récupération en/sous forme de repos »). Les candidates sont dédoublonnées par (reference, citation_exacte) : 2 306 mentions sur 2018–2025, envoyées par lots de 10 à l'LLM (232 appels). Les ~16 000 mentions sans marqueur RCC ne sont jamais soumises à l'LLM.
+
+**Décision** : l'LLM qualifie chaque candidate (modèle `qwen4-35b-moe`, température 0, sortie structurée avec justification d'au plus 25 mots) :
+- `in_natura` : contrepartie uniquement en temps de repos, y compris avec taux du repos (« RCC majoré de 25 % », « 1 h majorée à 25 % = 1 h 15 de repos », majoration légale utilisée pour déterminer la durée du repos) → **droppée** ;
+- `pecuniaire` : référence à un paiement, une majoration salariale, un montant → conservée ;
+- `dual_substitution` : choix paiement/repos, ou repos substitué au paiement, ou boilerplate « outre aux majorations légales, à une COR » → conservée ;
+- échec de lot après 3 retries → l'année n'est pas écrite ; décision manquante → conservée (on ne drop jamais par défaut).
+
+**Implémentation** : `rcc_decision.py` (prompts dans `prompts/rcc_decision/`), dernière étape de `process_year`. Traçabilité MLflow : expérience `postprocess-rcc-<année>`, un run par lot (`rcc-batch-<année>-<i>`). Cache des décisions sur S3 `s3://mateomorin/legifrance/extraction/majoration/post_processing/llm_cache/year=<année>/rcc_decisions.parquet` : lu à chaque run, écrit uniquement avec `--write`.
+
+**Audit** : A/B sur les 8 années contre l'audit regex initial (ensemble A : 379 citations jugées in natura, ensemble B : 19 jugées keep par dual/substitution). Relecture citation par citation de tous les désaccords avec la justification LLM :
+- 281 citations A confirmées droppées par le LLM ;
+- 98 citations A conservées par le LLM : toutes des boilerplates qui référencent explicitement la majoration pécuniaire (« outre aux majorations légales, à une COR », « soit en salaire, soit RCR ») — le regex les classait A à tort ; le keep est correct ;
+- 141 citations droppées par le LLM et absentes de A : in natura à taux du repos (« 1 h majorée à 25 % = 1 h 15 de repos ») que le regex conservait à tort ;
+- 5 citations B droppées par le LLM : des substitutions d'heures→repos pures (« compensées par un RCR », sans référence au paiement) — le marqueur regex B (« remplacées par un repos ») était un faux déclencheur ; le drop est correct ;
+- 3 drops bordurs acceptés (citations fragmentaires) : T01423006915 / T01423007648 (« possibilité d'opter pour un RCC ») et T07421003743 (« payée en principe à 125 % » + repos).
+
+### Résultat (2018–2025)
+
+| Année | Candidats | in_natura (droppées) | pecuniaire | dual_substitution | Lignes retirées |
+|---|---|---|---|---|---|
+| 2018 | 201 | 42 | 4 | 155 | 58 |
+| 2019 | 231 | 36 | 6 | 189 | 52 |
+| 2020 | 249 | 37 | 13 | 199 | 51 |
+| 2021 | 276 | 45 | 12 | 219 | 68 |
+| 2022 | 296 | 64 | 10 | 222 | 80 |
+| 2023 | 408 | 77 | 70 | 261 | 118 |
+| 2024 | 346 | 61 | 52 | 233 | 86 |
+| 2025 | 299 | 60 | 38 | 201 | 78 |
+| **Total** | **2 306** | **422** | **205** | **1 679** | **591** |
+
+### Nouvelle colonne
+
+`rcc_compensation_mode` : la décision LLM des candidates conservées (`pecuniaire` ou `dual_substitution`), NaN sur toutes les autres lignes. Les candidates `in_natura` sont retirées du dataset.

@@ -1,0 +1,3 @@
+Pour chaque mention ci-dessous, indique sa catégorie (`in_natura`, `pecuniaire` ou `dual_substitution`) et une justification d'au plus 25 mots.
+
+{mentions}
