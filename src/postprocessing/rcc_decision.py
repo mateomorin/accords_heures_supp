@@ -6,13 +6,17 @@ de remplacement, contrepartie obligatoire en repos, recuperation) is dropped
 from the dataset. Any mention that fixes or references a monetary premium,
 alone or in a dual / substitution clause, is kept.
 
-The LLM is called in batches of ten mentions. The decisions are cached on S3
-(see config.LLM_CACHE_DIR) so that re-runs do not pay the tokens again.
+The LLM is called in batches of ten mentions. The model is not deterministic
+at temperature 0, so every batch is decided in three independent passes and
+the majority vote is kept: a full tie or a single valid vote keeps the
+mention, untagged. The decisions are cached on S3 (see config.LLM_CACHE_DIR)
+so that re-runs do not pay the tokens again.
 """
 
 import asyncio
 import logging
 import os
+from collections import Counter
 from enum import Enum
 from pathlib import Path
 
@@ -34,6 +38,9 @@ logger = logging.getLogger(__name__)
 
 SCRIPT_DIR = Path(__file__).parent
 
+# Nature of documents kept without any mention (no_mention rows of process_year).
+NO_MENTION_NATURE = "aucune_mention"
+
 # Mention that speaks of a compensatory rest (candidate selection only)
 RCC_MARKER = (
     r"(?i)repos\s+compensat|repos\s+de\s+remplacement"
@@ -44,6 +51,7 @@ RCC_MARKER = (
 BATCH_SIZE = 10
 CONCURRENCY = 5
 RETRIES = 3
+PASSES = 3
 
 
 class ModeCompensation(str, Enum):
@@ -147,24 +155,43 @@ def _build_chain() -> Runnable:
     )
 
 
+def _vote(modes: list[str]) -> str | None:
+    """
+    Majority over the LLM passes of one candidate.
+
+    Returns the mode supported by at least two passes, dual_substitution on a
+    full tie (three distinct modes), and None when fewer than two passes
+    produced a decision: the mention is then kept, untagged.
+    """
+    counts = Counter(modes)
+    winner, support = max(counts.items(), key=lambda kv: kv[1]) if counts else (None, 0)
+    if support >= 2:
+        return winner
+    if len(modes) >= PASSES:
+        return ModeCompensation.DUAL_SUBSTITUTION.value
+    return None
+
+
 async def _decide_batch(
     batch_index: int,
     batch: pd.DataFrame,
     year: int,
+    pass_index: int,
     chain: Runnable,
     semaphore: asyncio.Semaphore,
     mlflow_handler: MlflowLangchainTracer,
 ) -> BatchDecisionsRCC:
-    """Ask the LLM for the decisions of one batch."""
+    """Ask the LLM for the decisions of one batch in one pass."""
     async with semaphore:
         return await chain.ainvoke(
             {"mentions": batch_payload(batch)},
             config={
                 "callbacks": [mlflow_handler],
-                "run_name": f"rcc-batch-{year}-{batch_index}",
+                "run_name": f"rcc-batch-{year}-{batch_index}-p{pass_index}",
                 "metadata": {
                     "year": year,
                     "batch_index": batch_index,
+                    "pass": pass_index,
                     "n_mentions": len(batch),
                 },
             },
@@ -176,38 +203,61 @@ async def _decide_all(
     year: int,
     mlflow_handler: MlflowLangchainTracer,
 ) -> pd.DataFrame:
-    """Run every batch and collect one decision row per candidate."""
+    """Run every batch in PASSES passes and keep the majority decision per candidate."""
     chain = _build_chain()
     semaphore = asyncio.Semaphore(CONCURRENCY)
     batches = chunk_candidates(candidates)
+    n_batches = len(batches)
     results = await tqdm_asyncio.gather(
         *(
-            _decide_batch(i, batch, year, chain, semaphore, mlflow_handler)
-            for i, batch in enumerate(batches)
+            _decide_batch(batch_index, batch, year, pass_index, chain, semaphore, mlflow_handler)
+            for pass_index in range(PASSES)
+            for batch_index, batch in enumerate(batches)
         ),
         desc=f"[{year}] RCC decision",
     )
+    votes_per_pass = [
+        [
+            {decision.id: decision for decision in results[p * n_batches + i].decisions}
+            for i in range(n_batches)
+        ]
+        for p in range(PASSES)
+    ]
     rows = []
-    for batch_index, (batch, result) in enumerate(zip(batches, results, strict=True)):
-        by_id = {decision.id: decision for decision in result.decisions}
+    for batch_index, batch in enumerate(batches):
         for position in range(len(batch)):
             row = batch.iloc[position]
-            decision = by_id.get(position)
-            if decision is None:
+            present = [
+                vote
+                for vote in (
+                    votes_per_pass[pass_index][batch_index].get(position)
+                    for pass_index in range(PASSES)
+                )
+                if vote is not None
+            ]
+            if not present:
                 logger.warning(
-                    "[%d] batch %d position %d (%s) has no decision, kept",
+                    "[%d] batch %d position %d (%s) has no decision in any pass, kept",
                     year,
                     batch_index,
                     position,
                     row["reference"],
                 )
                 continue
+            mode = _vote([vote.mode.value for vote in present])
+            if mode is None:
+                continue
+            if len(present) == PASSES and len({vote.mode.value for vote in present}) == PASSES:
+                modes = " / ".join(v.mode.value for v in present)
+                raison = f"vote partagé ({modes}) -> conservée"
+            else:
+                raison = next(v.raison for v in present if v.mode.value == mode)
             rows.append(
                 {
                     "reference": row["reference"],
                     "citation_exacte": row["citation_exacte"],
-                    "mode": decision.mode.value,
-                    "raison": decision.raison,
+                    "mode": mode,
+                    "raison": raison,
                 }
             )
     return pd.DataFrame(rows, columns=["reference", "citation_exacte", "mode", "raison"])
@@ -231,7 +281,12 @@ def _save_cache(year: int, decisions: pd.DataFrame) -> None:
 
 
 def apply_decisions(df: pd.DataFrame, decisions: pd.DataFrame) -> pd.DataFrame:
-    """Drop the in_natura mentions and tag the surviving candidates."""
+    """
+    Drop the in_natura mentions and tag the surviving candidates.
+
+    A reference whose mentions were all dropped is kept as a document without
+    any mention (nature = aucune_mention).
+    """
     mode = decisions.drop_duplicates(["reference", "citation_exacte"]).set_index(
         ["reference", "citation_exacte"]
     )["mode"]
@@ -248,7 +303,14 @@ def apply_decisions(df: pd.DataFrame, decisions: pd.DataFrame) -> pd.DataFrame:
     ]
     df["rcc_compensation_mode"] = modes
     to_drop = modes.eq(ModeCompensation.IN_NATURA.value)
-    return df.drop(index=to_drop[to_drop].index).reset_index(drop=True)
+    result = df.drop(index=to_drop[to_drop].index).reset_index(drop=True)
+    orphaned = sorted(set(df["reference"]) - set(result["reference"]))
+    if orphaned:
+        result = pd.concat(
+            [result, pd.DataFrame({"reference": orphaned, "nature": NO_MENTION_NATURE})],
+            ignore_index=True,
+        )
+    return result
 
 
 def drop_rcc_only_mentions(

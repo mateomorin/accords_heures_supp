@@ -651,10 +651,11 @@ def test_existing_value_is_conserved_without_high_confidence_evidence():
     assert result.loc[0, "periode_decompte_source"] == "llm"
 
 
-def test_missing_value_without_evidence_is_ambiguous():
+def test_missing_value_without_evidence_is_sans_valeur():
     result = _treat(_row())
     assert pd.isna(result.loc[0, "periode_decompte"])
-    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_statut"] == "sans_valeur"
+    assert result.loc[0, "periode_decompte_source"] == "sans_valeur"
 
 
 def test_existing_quarterly_value_is_left_ambiguous():

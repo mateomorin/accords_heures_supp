@@ -539,39 +539,49 @@ A/B sur 2018 (patch identité de `normalize_majoration_units` contre le pipeline
 
 ## Étape 17 — Drop des mentions RCC en in natura (décision LLM, approuvée le 2026-12-14)
 
-**Contexte** : certaines mentions prévoient pour les heures supplémentaires une contrepartie exclusivement en temps de repos (repos compensateur de remplacement, contrepartie obligatoire en repos, récupération) plutôt qu'un paiement majoré. Ces mentions ne comptent pas de majoration pécuniaire et sortent du dataset. La discrimination in natura / pécuniaire par regex est abandonnée (trop d'ambiguïtés sur les boilerplates « outre aux majorations légales, à une COR ») ; la décision est prise par un LLM, mention par mention.
+**Contexte** : certaines mentions prévoient pour les heures supplémentaires une contrepartie exclusivement en temps de repos (repos compensateur de remplacement, contrepartie obligatoire en repos, récupération) plutôt qu'un paiement majoré. Ces mentions ne comptent pas de majoration pécuniaire et sortent du dataset. La discrimination in natura / pécuniaire par regex est abandonnée (trop d'ambiguïtés sur les boilerplates « outre aux majorations légales, à une COR ») ; la décision est prise par un LLM, mention par mention, par vote à majorité sur 3 passes indépendantes (le modèle n'est pas déterministe à température 0 : sans vote, ~0,6 % des citations frontales basculaient entre deux runs).
 
-**Pré-filtre** : une mention est candidate si sa `citation_exacte` matche le marqueur RCC (« repos compensat… », « repos de remplacement », « contrepartie (obligatoire) en repos », « récupération en/sous forme de repos »). Les candidates sont dédoublonnées par (reference, citation_exacte) : 2 306 mentions sur 2018–2025, envoyées par lots de 10 à l'LLM (232 appels). Les ~16 000 mentions sans marqueur RCC ne sont jamais soumises à l'LLM.
+**Pré-filtre** : une mention est candidate si sa `citation_exacte` matche le marqueur RCC (« repos compensat… », « repos de remplacement », « contrepartie (obligatoire) en repos », « récupération en/sous forme de repos »). Les candidates sont dédoublonnées par (reference, citation_exacte) : 2 306 mentions sur 2018–2025, envoyées par lots de 10 à l'LLM (234 lots, soit 702 appels sur 3 passes). Les ~16 000 mentions sans marqueur RCC ne sont jamais soumises à l'LLM.
 
 **Décision** : l'LLM qualifie chaque candidate (modèle `qwen4-35b-moe`, température 0, sortie structurée avec justification d'au plus 25 mots) :
 - `in_natura` : contrepartie uniquement en temps de repos, y compris avec taux du repos (« RCC majoré de 25 % », « 1 h majorée à 25 % = 1 h 15 de repos », majoration légale utilisée pour déterminer la durée du repos) → **droppée** ;
 - `pecuniaire` : référence à un paiement, une majoration salariale, un montant → conservée ;
 - `dual_substitution` : choix paiement/repos, ou repos substitué au paiement, ou boilerplate « outre aux majorations légales, à une COR » → conservée ;
-- échec de lot après 3 retries → l'année n'est pas écrite ; décision manquante → conservée (on ne drop jamais par défaut).
+- **vote** : chaque lot est soumis 3 fois à l'LLM (passes indépendantes) ; la décision est la majorité (2 ou 3 votes identiques) ;
+- échec de lot après 3 retries → l'année n'est pas écrite ; moins de 2 votes valides pour une candidate (échec de parse) → conservée sans étiquette (on ne drop jamais par défaut) ; vote partagé (3 labels distincts) → conservée en `dual_substitution` (raison « vote partagé ») ;
+- une référence sans aucune mention restante après le drop (toutes ses mentions étaient des RCC in natura) est conservée dans le dataset avec `nature = "aucune_mention"`, comme un document sans mention extraite.
 
-**Implémentation** : `rcc_decision.py` (prompts dans `prompts/rcc_decision/`), dernière étape de `process_year`. Traçabilité MLflow : expérience `postprocess-rcc-<année>`, un run par lot (`rcc-batch-<année>-<i>`). Cache des décisions sur S3 `s3://mateomorin/legifrance/extraction/majoration/post_processing/llm_cache/year=<année>/rcc_decisions.parquet` : lu à chaque run, écrit uniquement avec `--write`.
+**Implémentation** : `rcc_decision.py` (prompts dans `prompts/rcc_decision/`), dernière étape de `process_year`. Traçabilité MLflow : expérience `postprocess-rcc-<année>`, un run par lot par passe (`rcc-batch-<année>-<i>-p<passe>`, 3 passes par lot). Cache des décisions sur S3 `s3://mateomorin/legifrance/extraction/majoration/post_processing/llm_cache/year=<année>/rcc_decisions.parquet` : lu à chaque run, écrit uniquement avec `--write`.
 
 **Audit** : A/B sur les 8 années contre l'audit regex initial (ensemble A : 379 citations jugées in natura, ensemble B : 19 jugées keep par dual/substitution). Relecture citation par citation de tous les désaccords avec la justification LLM :
-- 281 citations A confirmées droppées par le LLM ;
-- 98 citations A conservées par le LLM : toutes des boilerplates qui référencent explicitement la majoration pécuniaire (« outre aux majorations légales, à une COR », « soit en salaire, soit RCR ») — le regex les classait A à tort ; le keep est correct ;
+- 282 citations A confirmées droppées par le LLM ;
+- 97 citations A conservées par le LLM : toutes des boilerplates qui référencent explicitement la majoration pécuniaire (« outre aux majorations légales, à une COR », « soit en salaire, soit RCR ») — le regex les classait A à tort ; le keep est correct ;
 - 141 citations droppées par le LLM et absentes de A : in natura à taux du repos (« 1 h majorée à 25 % = 1 h 15 de repos ») que le regex conservait à tort ;
-- 5 citations B droppées par le LLM : des substitutions d'heures→repos pures (« compensées par un RCR », sans référence au paiement) — le marqueur regex B (« remplacées par un repos ») était un faux déclencheur ; le drop est correct ;
-- 3 drops bordurs acceptés (citations fragmentaires) : T01423006915 / T01423007648 (« possibilité d'opter pour un RCC ») et T07421003743 (« payée en principe à 125 % » + repos).
+- 7 citations B droppées par le LLM : des substitutions d'heures→repos pures (« compensées par un RCR », sans référence au paiement) — le marqueur regex B (« remplacées par un repos ») était un faux déclencheur ; le drop est correct ;
+- sous le vote 3 passes, 7 citations de l'ensemble audité basculent (5 A, 2 B) et 12 des 141 nouveaux drops sont échangés : des cas bordurs (citations fragmentaires, « prioritairement », « possibilité d'opter pour un RCC »), sans erreur systématique.
 
 ### Résultat (2018–2025)
 
-| Année | Candidats | in_natura (droppées) | pecuniaire | dual_substitution | Lignes retirées |
-|---|---|---|---|---|---|
-| 2018 | 201 | 42 | 4 | 155 | 58 |
-| 2019 | 231 | 36 | 6 | 189 | 52 |
-| 2020 | 249 | 37 | 13 | 199 | 51 |
-| 2021 | 276 | 45 | 12 | 219 | 68 |
-| 2022 | 296 | 64 | 10 | 222 | 80 |
-| 2023 | 408 | 77 | 70 | 261 | 118 |
-| 2024 | 346 | 61 | 52 | 233 | 86 |
-| 2025 | 299 | 60 | 38 | 201 | 78 |
-| **Total** | **2 306** | **422** | **205** | **1 679** | **591** |
+| Année | Candidats | in_natura (droppées) | pecuniaire | dual_substitution | Orphelines | Lignes finales |
+|---|---|---|---|---|---|---|
+| 2018 | 201 | 46 | 6 | 149 | 25 | 3 028 |
+| 2019 | 231 | 36 | 6 | 189 | 19 | 4 489 |
+| 2020 | 249 | 39 | 12 | 198 | 17 | 4 343 |
+| 2021 | 276 | 44 | 11 | 221 | 22 | 4 821 |
+| 2022 | 296 | 68 | 10 | 218 | 24 | 5 192 |
+| 2023 | 408 | 72 | 69 | 267 | 21 | 5 807 |
+| 2024 | 346 | 62 | 51 | 233 | 32 | 5 880 |
+| 2025 | 299 | 56 | 39 | 204 | 20 | 5 664 |
+| **Total** | **2 306** | **423** | **204** | **1 679** | **180** | **39 224** |
+
+Impact net sur le dataset : 592 lignes de mentions in natura retirées, 180 orphelines réajoutées, soit 39 636 → 39 224 lignes (−412).
 
 ### Nouvelle colonne
 
 `rcc_compensation_mode` : la décision LLM des candidates conservées (`pecuniaire` ou `dual_substitution`), NaN sur toutes les autres lignes. Les candidates `in_natura` sont retirées du dataset.
+
+## Étape 18 — Sortie de la file de relecture des mentions sans valeur (approuvée le 2026-12-14)
+
+**Contexte** : 10 688 mentions sur 2018–2025 (91,5 % de la file de relecture) n'ont ni valeur de rang ni de volume et pas de valeur LLM : leur période est structurellement indéterminable, la relecture ne peut rien y changer.
+
+**Décision** : ces mentions reçoivent un statut dédié `sans_valeur` (`periode_decompte_source = "sans_valeur"`). Elles restent dans le dataset (taux et citation restent exploitables) mais sortent de la file de relecture manuelle (`periode_decompte_statut == "ambigu"`), qui passe de 11 687 à 999 lignes sur 2018–2025 — et à 984 une fois le drop RCC de l'étape 17 appliqué (les mentions in natura retirées comprenaient des lignes ambigu).

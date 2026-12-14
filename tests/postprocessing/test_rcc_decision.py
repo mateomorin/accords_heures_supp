@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 from rcc_decision import (
+    _vote,
     apply_decisions,
     batch_payload,
     build_candidates,
@@ -97,6 +98,24 @@ def test_chunk_candidates_splits_by_batches_of_ten():
     assert [len(chunk) for chunk in chunks] == [10, 10, 3]
 
 
+def test_vote_requires_two_agreeing_passes():
+    assert _vote(["in_natura", "in_natura", "pecuniaire"]) == "in_natura"
+    assert _vote(["pecuniaire", "in_natura", "in_natura"]) == "in_natura"
+    assert _vote(["dual_substitution"] * 3) == "dual_substitution"
+    assert _vote(["in_natura", "in_natura", "in_natura"]) == "in_natura"
+
+
+def test_vote_keeps_on_full_tie_as_dual_substitution():
+    assert _vote(["in_natura", "pecuniaire", "dual_substitution"]) == "dual_substitution"
+    assert _vote(["pecuniaire", "dual_substitution", "in_natura"]) == "dual_substitution"
+
+
+def test_vote_keeps_untagged_with_fewer_than_two_passes():
+    assert _vote(["in_natura"]) is None
+    assert _vote(["in_natura", "pecuniaire"]) is None
+    assert _vote([]) is None
+
+
 def test_batch_payload_numbers_the_mentions():
     batch = pd.DataFrame(
         [
@@ -144,9 +163,33 @@ def test_apply_decisions_drops_in_natura_only():
         },
     )
     result = apply_decisions(df, decisions)
-    assert list(result["reference"]) == ["T00000000002", "T00000000003"]
+    assert result["reference"].tolist() == ["T00000000002", "T00000000003", "T00000000001"]
     assert result["rcc_compensation_mode"].iloc[0] == "dual_substitution"
     assert pd.isna(result["rcc_compensation_mode"].iloc[1])
+    # T00000000001 has no surviving mention: it is kept as a no-mention document
+    assert result["nature"].iloc[2] == "aucune_mention"
+    assert pd.isna(result["citation_exacte"].iloc[2])
+
+
+def test_apply_decisions_keeps_reference_with_surviving_mentions():
+    df = pd.DataFrame(
+        [
+            _mention_row(reference="T00000000001", citation=RCC_CITATION),
+            _mention_row(reference="T00000000001", citation=DUAL_CITATION),
+        ]
+    )
+    decisions = _decisions(
+        {
+            "reference": "T00000000001",
+            "citation_exacte": RCC_CITATION,
+            "mode": "in_natura",
+            "raison": "contrepartie en temps uniquement",
+        },
+    )
+    result = apply_decisions(df, decisions)
+    assert result["reference"].tolist() == ["T00000000001"]
+    assert result["citation_exacte"].tolist() == [DUAL_CITATION]
+    assert (result["nature"] != "aucune_mention").all()
 
 
 def test_apply_decisions_keeps_mentions_without_decision():

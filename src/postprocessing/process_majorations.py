@@ -12,9 +12,8 @@ import re
 import config
 import numpy as np
 import pandas as pd
-from rcc_decision import drop_rcc_only_mentions
+from rcc_decision import NO_MENTION_NATURE, drop_rcc_only_mentions
 
-NO_MENTION_NATURE = "aucune_mention"
 MANUAL_PERIOD = "a_reclasser_manuellement"
 
 INFORMATIVE_COLS = [
@@ -406,6 +405,9 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     kept. A weekly value between 49 and 108 hours without any period wording
     is sent to re-reading (volume_hors_bande). Trimestriel and semestriel
     values are never corrected by the volume.
+
+    A mention with no rank or volume value and no LLM value gets the
+    sans_valeur statut: it stays in the dataset but out of the re-reading queue.
     """
     df = df.copy()
     llm = df["periode_decompte"].copy()
@@ -675,6 +677,7 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
         .all(axis=1)
     )
     reason.loc[no_value] = "sans_valeur"
+    status.loc[~has_llm & ~has_inferred & no_value] = "sans_valeur"
     reason.loc[trimestriel_unconfirmed] = "trimestriel_non_confirme"
     reason.loc[conflicting_base] = "conflit_base"
     reason.loc[unresolved_copy] = "copie_indeterminee"
@@ -684,7 +687,8 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     df["periode_decompte"] = inferred.where(has_inferred, llm)
     df.loc[status == "ambigu", "periode_decompte"] = np.nan
     source.loc[has_llm & ~has_inferred] = "llm"
-    source.loc[status == "ambigu"] = reason[status == "ambigu"]
+    unresolvable = status.isin(["ambigu", "sans_valeur"])
+    source.loc[unresolvable] = reason[unresolvable]
     df["periode_decompte_statut"] = status
     df["periode_decompte_source"] = source
     return df
