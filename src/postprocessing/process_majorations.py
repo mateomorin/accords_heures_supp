@@ -319,6 +319,131 @@ def _normalise_citation(text: str) -> str:
     return re.sub(r"(?<=\d)\s+(?=\d)", "", text)
 
 
+_TEXT_N_WORD = (
+    r"(1|un|une|2|deux|3|trois|4|quatre|5|cinq|6|six|7|sept|8|huit|9|neuf|10|dix"
+    r"|11|onze|12|douze|13|treize|26|vingt[- ]?six)"
+)
+_TEXT_N_SEMAINES = re.compile(rf"(?i)\b{_TEXT_N_WORD}\s+semaine[s]?\b")
+# "10 ou 12 semaines", "de 4 à 5 semaines", "4-5 semaines": the first count
+# alone does not fit the pattern above.
+_TEXT_N_RANGE = re.compile(
+    rf"(?i)\b{_TEXT_N_WORD}\s*(?:ou|à|et|[-–—])\s*{_TEXT_N_WORD}\s+semaine[s]?\b"
+)
+_TEXT_N_VALUES = {
+    "1": 1,
+    "un": 1,
+    "une": 1,
+    "2": 2,
+    "deux": 2,
+    "3": 3,
+    "trois": 3,
+    "4": 4,
+    "quatre": 4,
+    "5": 5,
+    "cinq": 5,
+    "6": 6,
+    "six": 6,
+    "7": 7,
+    "sept": 7,
+    "8": 8,
+    "huit": 8,
+    "9": 9,
+    "neuf": 9,
+    "10": 10,
+    "dix": 10,
+    "11": 11,
+    "onze": 11,
+    "12": 12,
+    "douze": 12,
+    "13": 13,
+    "treize": 13,
+    "26": 26,
+    "vingt-six": 26,
+    "vingt six": 26,
+}
+
+
+def _text_reference_period(citation: str) -> str | None:
+    """
+    Return the reference period named in a citation, or None.
+
+    A unique "N semaines" count (1-13, 26) decides: 1 is hebdomadaire, 12 is
+    the 420 h statutory quarter, 26 a half year, and any other count keeps
+    its wording ("4 semaines"). Several distinct counts (including "N ou N'
+    semaines" ranges) leave the period undetermined. Without any count,
+    period words are searched: trimestre* is trimestriel, quadrimestre* is
+    quadrimestre, quatorzaine is 2 semaines, "6 mois" is semestriel and
+    "par/chaque mois" is mensuel.
+    """
+    counts = {_TEXT_N_VALUES[m.lower()] for m in _TEXT_N_SEMAINES.findall(citation)}
+    counts |= {
+        _TEXT_N_VALUES[m.group(1).lower()] for m in _TEXT_N_RANGE.finditer(citation)
+    }
+    if len(counts) == 1:
+        n = counts.pop()
+        if n == 1:
+            return "hebdomadaire"
+        if n == 12:
+            return "trimestriel"
+        if n == 26:
+            return "semestriel"
+        return f"{n} semaines"
+    if not counts:
+        values = set()
+        if re.search(r"(?i)\btrimestr", citation):
+            values.add("trimestriel")
+        if re.search(r"(?i)\bquadrimestr", citation):
+            values.add("quadrimestre")
+        if re.search(r"(?i)\bquatorzaine", citation):
+            values.add("2 semaines")
+        if re.search(r"(?i)\b(?:6|six) mois\b", citation):
+            values.add("semestriel")
+        if re.search(r"(?i)\b(?:par|chaque) mois\b", citation):
+            values.add("mensuel")
+        if len(values) == 1:
+            return values.pop()
+    return None
+
+
+def _citation_shared_period(g: pd.DataFrame) -> str | None:
+    """
+    Return the reference period shared by the tiers of one mention.
+
+    The tiers of a mention count on the same reference period. A mention
+    holding the statutory 8/9 scale is weekly, its doubled 16/17 form is
+    biweekly. Otherwise the mention's rule-anchored tiers (inferred with a
+    source) must all agree on a period, carry at most two distinct rates and
+    form one continuous scale for their period to be shared.
+    """
+    debut = g["volume_heures_debut"]
+    fin = g["volume_heures_fin"]
+    if ((debut == 1) & (fin == 8)).any() and ((debut == 9) & fin.isna()).any():
+        return "hebdomadaire"
+    if ((debut == 1) & (fin == 16)).any() and ((debut == 17) & fin.isna()).any():
+        return "2 semaines"
+    sibs = g[g["inferred"].notna() & g["source"].notna()]
+    if sibs.empty or sibs["inferred"].nunique() != 1:
+        return None
+    if g["taux_valeur"].dropna().nunique() > 2:
+        return None
+    intervals = []
+    for row in g.itertuples(index=False):
+        for d, f in (
+            ("volume_heures_debut", "volume_heures_fin"),
+            ("rang_debut", "rang_fin"),
+        ):
+            a = getattr(row, d)
+            if pd.isna(a):
+                continue
+            b = getattr(row, f)
+            intervals.append((float(a), float("inf") if pd.isna(b) else max(float(a), float(b))))
+    intervals.sort()
+    for (a1, b1), (a2, b2) in zip(intervals, intervals[1:]):
+        if a2 > b1 + 1.01:
+            return None
+    return str(sibs["inferred"].iloc[0])
+
+
 def _contiguous_chain(df: pd.DataFrame, origins: pd.Series) -> pd.Series:
     """Detect tiers linked by contiguity to a tier starting at a given base."""
     group_keys = ["reference", "citation_exacte"]
@@ -405,6 +530,21 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     kept. A weekly value between 49 and 108 hours without any period wording
     is sent to re-reading (volume_hors_bande). Trimestriel and semestriel
     values are never corrected by the volume.
+
+    A row that no rule determines takes the reference period named by its own
+    citation as a last resort: a unique "N semaines" count (1-13, 26; 12 is
+    the 420 h statutory quarter, 26 a half year) or, without any count, a
+    period word (trimestre*, quadrimestre*, quatorzaine, 6 mois,
+    par/chaque mois). Several distinct signals leave the row undetermined.
+    Rows whose LLM value is kept and the sans_valeur rows are not touched, so
+    an undetermined mention without rank or volume stays blank.
+
+    The tiers of a mention count on the same reference period: a mention
+    holding the statutory 8/9 scale is weekly (its doubled 16/17 form is
+    biweekly), and a mention whose rule-anchored tiers agree on one period of
+    a continuous scale carrying at most two rates shares that period with its
+    undetermined tiers. As a last resort an undetermined reminder (rappel)
+    keeps the period the LLM read from the rule it recalls.
 
     A mention with no rank or volume value and no LLM value gets the
     sans_valeur statut: it stays in the dataset but out of the re-reading queue.
@@ -646,6 +786,64 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
         & ~annual_count
     )
 
+    # Text period: a row that no rule determines takes the reference period
+    # named by its own citation as a last resort. The rows whose LLM value is
+    # already kept (conserve) and the sans_valeur rows are not touched.
+    no_value = (
+        df[["rang_debut", "rang_fin", "volume_heures_debut", "volume_heures_fin"]]
+        .isna()
+        .all(axis=1)
+    )
+    undetermined = (
+        inferred.isna()
+        & ~(no_value & llm.isna())
+        & (
+            llm.isna()
+            | llm.eq("trimestriel")
+            | conflicting_base
+            | unresolved_copy
+            | volume_hors_bande
+        )
+    )
+    text_period = citations.map(_text_reference_period)
+    text_mask = undetermined & text_period.notna()
+    inferred.loc[text_mask] = text_period[text_mask]
+    source.loc[text_mask] = "texte"
+
+    # Shared period: the tiers of one mention count on the same reference
+    # period. A mention holding the statutory 8/9 scale is weekly (16/17 its
+    # doubled biweekly form); otherwise its undetermined tiers take the period
+    # of their rule-anchored sibling tiers when those form one continuous
+    # scale with at most two rates.
+    work = df[
+        [
+            "taux_valeur",
+            "volume_heures_debut",
+            "volume_heures_fin",
+            "rang_debut",
+            "rang_fin",
+        ]
+    ].assign(inferred=inferred, source=source)
+    grouped = work.groupby([df["reference"], df["citation_exacte"]], sort=False)
+    shared_period = pd.Series(
+        {key: _citation_shared_period(g) for key, g in grouped}, dtype=object
+    )
+    shared_period = pd.Series(
+        shared_period.reindex(
+            pd.MultiIndex.from_arrays([df["reference"], df["citation_exacte"]])
+        ).to_numpy(),
+        index=df.index,
+        dtype=object,
+    )
+    shared_mask = undetermined & inferred.isna() & shared_period.notna()
+    inferred.loc[shared_mask] = shared_period[shared_mask]
+    source.loc[shared_mask] = "bareme"
+
+    # A reminder of a rule keeps the period the LLM read from that rule.
+    rappel_mask = undetermined & inferred.isna() & df["nature"].eq("rappel") & llm.notna()
+    inferred.loc[rappel_mask] = llm[rappel_mask]
+    source.loc[rappel_mask] = "llm"
+
     has_llm = llm.notna()
     has_inferred = inferred.notna()
     status = pd.Series(None, index=df.index, dtype=object)
@@ -655,9 +853,10 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     status.loc[~has_llm & ~has_inferred] = "ambigu"
     trimestriel_unconfirmed = (llm == "trimestriel") & ~has_inferred
     status.loc[trimestriel_unconfirmed] = "ambigu"
-    status.loc[conflicting_base] = "ambigu"
-    status.loc[unresolved_copy] = "ambigu"
-    status.loc[volume_hors_bande] = "ambigu"
+    last_resort = text_mask | shared_mask | rappel_mask
+    status.loc[conflicting_base & ~last_resort] = "ambigu"
+    status.loc[unresolved_copy & ~last_resort] = "ambigu"
+    status.loc[volume_hors_bande & ~last_resort] = "ambigu"
 
     reason = pd.Series(None, index=df.index, dtype=object)
     reason.loc[clear_rank] = "rang_copie"
@@ -671,11 +870,6 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     )
     reason.loc[out_of_band] = "rang_hors_bande"
     reason.loc[df["rang_debut"].between(400, 624)] = "bande_trimestrielle"
-    no_value = (
-        df[["rang_debut", "rang_fin", "volume_heures_debut", "volume_heures_fin"]]
-        .isna()
-        .all(axis=1)
-    )
     reason.loc[no_value] = "sans_valeur"
     status.loc[~has_llm & ~has_inferred & no_value] = "sans_valeur"
     reason.loc[trimestriel_unconfirmed] = "trimestriel_non_confirme"

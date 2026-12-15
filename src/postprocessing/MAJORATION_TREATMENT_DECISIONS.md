@@ -585,3 +585,68 @@ Impact net sur le dataset : 592 lignes de mentions in natura retirées, 180 orph
 **Contexte** : 10 688 mentions sur 2018–2025 (91,5 % de la file de relecture) n'ont ni valeur de rang ni de volume et pas de valeur LLM : leur période est structurellement indéterminable, la relecture ne peut rien y changer.
 
 **Décision** : ces mentions reçoivent un statut dédié `sans_valeur` (`periode_decompte_source = "sans_valeur"`). Elles restent dans le dataset (taux et citation restent exploitables) mais sortent de la file de relecture manuelle (`periode_decompte_statut == "ambigu"`), qui passe de 11 687 à 999 lignes sur 2018–2025 — et à 984 une fois le drop RCC de l'étape 17 appliqué (les mentions in natura retirées comprenaient des lignes ambigu).
+
+## Étape 19 — Période de décompte nommée dans la citation (règle texte, approuvée le 2026-12-15)
+
+**Contexte** : l'audit des 551 lignes `trimestriel_non_confirme` (plus gros morceau de la file de relecture, 56 %) montre que la valeur `trimestriel` du LLM est souvent le pis-aller d'une période de référence **pluri-hebdomadaire** (« sur 4 semaines », « quatorzaine », « 13 semaines ») qui n'existe pas dans le vocabulaire des périodes (hebdomadaire / mensuel / trimestriel / semestriel / annuel), ou un trimestre réel non confirmé par aucun signal numérique. La citation elle-même nomme dans la plupart des cas la période qu'aucune règle n'a pu vérifier.
+
+**Décision** : une ligne que aucune règle ne détermine, et qui n'est ni `conserve` ni `sans_valeur` (c'est-à-dire qui resterait en file de relecture), prend comme dernier recours la période nommée par sa propre citation, dans l'ordre :
+
+1. **Compte « N semaine(s) »** (N = 1…13, 26, chiffres ou mots français, singulier inclus — les documents d'origine contiennent des fautes du type « 4 semaine ») :
+   - N unique dans la citation (il peut apparaître plusieurs fois, toujours le même N) → valeur : `1` → `hebdomadaire`, `12` → `trimestriel` (le trimestre légal de 420 h), `26` → `semestriel` (cohérent avec le seuil 910 h de l'étape 11), tout autre N garde sa tournure (`2 semaines`, `4 semaines`, …, `13 semaines` — 13 n'est pas déclaré trimestriel) ;
+   - plusieurs N distincts dans la citation, y compris les fourchettes « 10 ou 12 semaines », « de 4 à 5 semaines » → la ligne reste en file de relecture ;
+2. **Sans aucun N, mots de période** : `trimestre*` → `trimestriel`, `quadrimestre*` → `quadrimestre` (nouvelle valeur), `quatorzaine` → `2 semaines`, « 6 mois » → `semestriel`, « par/chaque mois » → `mensuel` ; deux mots différents → file de relecture ;
+3. **Aucun signal** → la ligne reste en file de relecture et `periode_decompte` reste vide (point 0 : une période indéterminée d'une mention sans volume ni rang ne prend jamais de valeur).
+
+Les lignes dont la valeur LLM est déjà conservée (`conserve`, valeurs autres que `trimestriel`) et les lignes `sans_valeur` ne sont pas touchées : le texte ne remplace jamais un signal existant. Statuts dérivés comme partout : valeur LLM confirmée par le texte → `conserve`, valeur LLM contredite → `corrige`, sans valeur LLM → `impute` ; dans tous les cas `periode_decompte_source = "texte"`.
+
+**Vocabulaire** : `periode_decompte` s'enrichit des valeurs `2 semaines`…`13 semaines` (sauf 12) et `quadrimestre`, en plus des cinq périodes existantes. À signaler aux consommateurs de la sortie.
+
+### Résultat (2018–2025)
+
+264 lignes sortent de la file : 234 `trimestriel_non_confirme`, 16 `volume_non_traite`, 10 `copie_indeterminee`, 4 `rang_hors_bande`. Statuts : 76 `conserve` (le texte confirme le `trimestriel` du LLM), 168 `corrige` (le texte contredit le LLM, le plus souvent un « trimestriel » qui était en réalité un cycle de 2 à 5 semaines), 20 `impute` (pas de valeur LLM).
+
+| Valeur assignée | Lignes | | Valeur assignée | Lignes |
+|---|---|---|---|---|
+| trimestriel | 75 | | 8 semaines | 6 |
+| 2 semaines | 61 | | 5 semaines | 5 |
+| 4 semaines | 58 | | hebdomadaire | 3 |
+| mensuel | 13 | | 6 semaines | 3 |
+| quadrimestre | 12 | | 10 semaines | 1 |
+| 13 semaines | 12 | | semestriel | 9 |
+
+File de relecture par année, avant → après :
+
+| Année | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| Avant | 63 | 88 | 110 | 138 | 166 | 149 | 145 | 125 | 984 |
+| Après | 50 | 65 | 79 | 101 | 119 | 103 | 109 | 94 | **720** |
+
+Le nombre de lignes finales est inchangé (39 224) : la règle ne fait que combler `periode_decompte` sur des lignes déjà présentes.
+
+## Étape 20 — Période partagée du barème et valorisation LLM des rappels (approuvée le 2026-12-15)
+
+**Contexte** : la file de relecture (720 lignes après l'étape 19, dont 542 avec un volume) est dominée par des paliers d'une même mention dont la période de référence est pourtant identifiable par le barème : les paliers d'une mention (même référence + citation) comptent sur la même période de référence. Trois leviers ont été mesurés sur la file avant implémentation : la paire légale 8/9 et sa doublure 16/17 déterminent la période de toute la mention ; un palier indéterminé hérite de la période de ses paliers frères résolus par règle numérique quand le barème est continu et ne porte pas plus de deux taux (74/78 candidats avaient un barème vérifié sans trou) ; une mention `rappel` (rappel d'une règle existante) valorise la période que le LLM a lue dans cette règle.
+
+**Décision** : ces leviers s'appliquent aux lignes que aucune règle ne détermine (ni `conserve`, ni `sans_valeur`) :
+
+1. **Paire légale 8/9** : la mention porte un palier `1–8` et un palier ouvert `9+` → tous ses paliers indéterminés sont `hebdomadaire` (l'échelle légale L.3121-23) ;
+2. **Paire 16/17** (l'échelle légale doublée) : un palier `1–16` et un palier ouvert `17+` → `2 semaines` ;
+3. **Héritage du palier frère** : les paliers résolus par une règle d'une même mention s'accordent sur une unique période, le barème ne porte pas plus de deux taux distincts et forme une échelle continue (paliers ouverts compris, pas de trou) → les paliers indéterminés héritent de cette période. Deux exclusions constatées : `T08919000455` (deux échelles distinctes dans la même citation, trou du barème) et `T03319002625` (dont le palier 221–300 a une inférence « annuel » de la chaîne annuelle en contradiction avec la paire hebdo) restent en file.
+
+En dernier recours, une mention `rappel` indéterminée qui porte une valeur LLM la finalise en `conserve` (`periode_decompte_source = "llm"`). Les leviers 1–3 posent `periode_decompte_source = "bareme"`. La paire légale prime sur la valeur LLM d'un `rappel`. Sans valeur LLM, un `rappel` reste en file, vide.
+
+**Vocabulaire** : aucun nouveau terme de période n'est introduit (hebdomadaire, 2 semaines, mensuel, annuel déjà présents).
+
+### Résultat (2018–2025)
+
+181 lignes sortent de la file : 162 `bareme` (paire 8/9 → hebdomadaire 53, paire 16/17 → 2 semaines 34, héritage du palier frère → hebdomadaire 66 / mensuel 6 / annuel 3) et 19 `llm` (rappel en `conserve` : trimestriel 16, hebdomadaire 3). Statuts : 20 `conserve`, 95 `corrige`, 66 `impute`. Zéro retour en ambigu, `sans_valeur` inchangé (10 516).
+
+File de relecture par année, avant → après :
+
+| Année | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| Avant | 50 | 65 | 79 | 101 | 119 | 103 | 109 | 94 | 720 |
+| Après | 37 | 50 | 65 | 75 | 89 | 71 | 81 | 71 | **539** |
+
+Le nombre de lignes finales est inchangé (39 224) : les leviers ne font que combler `periode_decompte` sur des lignes déjà présentes. Il reste 8 `rappel` en file (sans valeur LLM, vides).
