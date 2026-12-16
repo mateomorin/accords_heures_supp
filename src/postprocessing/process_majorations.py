@@ -544,7 +544,8 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     biweekly), and a mention whose rule-anchored tiers agree on one period of
     a continuous scale carrying at most two rates shares that period with its
     undetermined tiers. As a last resort an undetermined reminder (rappel)
-    keeps the period the LLM read from the rule it recalls.
+    keeps the period the LLM read from the rule it recalls. An undetermined
+    per-hour (1, ∞) tier stated on an annual contingent or quota is annual.
 
     A mention with no rank or volume value and no LLM value gets the
     sans_valeur statut: it stays in the dataset but out of the re-reading queue.
@@ -844,6 +845,15 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     inferred.loc[rappel_mask] = llm[rappel_mask]
     source.loc[rappel_mask] = "llm"
 
+    # A global per-hour rate stated on an annual contingent or quota is annual.
+    volume1 = df[["volume_heures_debut", "volume_heures_fin"]].max(axis=1) == 1
+    annual_contingent = citations.str.contains(
+        r"(?i)(?:contingent|quota)"
+    ) & citations.str.contains(r"(?i)annuel")
+    annual_contingent_mask = undetermined & inferred.isna() & volume1 & annual_contingent
+    inferred.loc[annual_contingent_mask] = "annuel"
+    source.loc[annual_contingent_mask] = "contingent_annuel"
+
     has_llm = llm.notna()
     has_inferred = inferred.notna()
     status = pd.Series(None, index=df.index, dtype=object)
@@ -853,7 +863,7 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     status.loc[~has_llm & ~has_inferred] = "ambigu"
     trimestriel_unconfirmed = (llm == "trimestriel") & ~has_inferred
     status.loc[trimestriel_unconfirmed] = "ambigu"
-    last_resort = text_mask | shared_mask | rappel_mask
+    last_resort = text_mask | shared_mask | rappel_mask | annual_contingent_mask
     status.loc[conflicting_base & ~last_resort] = "ambigu"
     status.loc[unresolved_copy & ~last_resort] = "ambigu"
     status.loc[volume_hors_bande & ~last_resort] = "ambigu"
@@ -885,6 +895,43 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     source.loc[unresolvable] = reason[unresolvable]
     df["periode_decompte_statut"] = status
     df["periode_decompte_source"] = source
+    return df
+
+
+def triage_volume1(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Triage the undetermined single-hour (1, ∞) volume rows.
+
+    These rows carry a per-hour unit volume rather than a real volume, so the
+    reference period is not readable from the tier. A global rate stated on an
+    annual contingent or quota is already handled upstream (annual); a
+    forfait-jours rate is out of scope and dropped, its document kept as a
+    no-mention row; the remaining one-off rules are left with no period and out
+    of the re-reading queue.
+    """
+    df = df.copy()
+    citations = df["citation_exacte"].fillna("").map(_normalise_citation).astype(object)
+    undetermined = (
+        df["periode_decompte_statut"].eq("ambigu")
+        & (df[["volume_heures_debut", "volume_heures_fin"]].max(axis=1) == 1)
+    )
+    forfait_jour = undetermined & citations.str.contains(
+        r"(?i)forfait"
+    ) & citations.str.contains(r"(?i)(?:\bjours?\b|journ[ée]es?)")
+    bruit = undetermined & ~forfait_jour
+    df.loc[bruit, "periode_decompte"] = np.nan
+    df.loc[bruit, "periode_decompte_statut"] = "bruit_volume_1"
+    df.loc[bruit, "periode_decompte_source"] = "bruit_volume_1"
+    if not forfait_jour.any():
+        return df
+    references = set(df["reference"])
+    df = df.drop(index=forfait_jour[forfait_jour].index).reset_index(drop=True)
+    orphaned = sorted(references - set(df["reference"]))
+    if orphaned:
+        df = pd.concat(
+            [df, pd.DataFrame({"reference": orphaned, "nature": NO_MENTION_NATURE})],
+            ignore_index=True,
+        )
     return df
 
 
@@ -977,6 +1024,7 @@ def process_year(
     df = add_periode_decompte(df)
     if drop_rcc_only:
         df = drop_rcc_only_mentions(df, year=year, write_cache=write_llm_cache)
+    df = triage_volume1(df)
     result = pd.concat([df, no_mention], ignore_index=True)
     no_mention_rows = result["nature"] == NO_MENTION_NATURE
     result.loc[no_mention_rows, "periode_decompte_statut"] = "aucune_mention"

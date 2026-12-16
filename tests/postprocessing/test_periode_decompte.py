@@ -2,7 +2,11 @@
 
 import numpy as np
 import pandas as pd
-from process_majorations import add_periode_decompte, drop_intraday_and_part_time_tiers
+from process_majorations import (
+    add_periode_decompte,
+    drop_intraday_and_part_time_tiers,
+    triage_volume1,
+)
 
 
 def _row(**overrides):
@@ -1215,3 +1219,108 @@ def test_legal_pair_beats_the_reminder_llm():
         assert result.loc[i, "periode_decompte"] == "hebdomadaire"
         assert result.loc[i, "periode_decompte_statut"] == "corrige"
         assert result.loc[i, "periode_decompte_source"] == "bareme"
+
+
+def _triage(*rows):
+    return triage_volume1(_treat(*rows))
+
+
+def test_annual_contingent_rate_on_unit_volume_is_annual():
+    result = _treat(
+        _row(
+            volume_heures_debut=1,
+            citation_exacte=(
+                "Les heures effectuées au-delà du quota annuel de 160 heures sont "
+                "majorées de 33 %."
+            ),
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+    assert result.loc[0, "periode_decompte_source"] == "contingent_annuel"
+
+
+def test_annual_contingent_rate_corrects_a_trimestriel_llm():
+    result = _treat(
+        _row(
+            volume_heures_debut=1,
+            periode_decompte="trimestriel",
+            citation_exacte=(
+                "Chaque heure réalisée au-delà du contingent annuel de 70 heures "
+                "bénéficie d'une majoration de 50 %."
+            ),
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "corrige"
+    assert result.loc[0, "periode_decompte_source"] == "contingent_annuel"
+
+
+def test_triage_drops_the_forfait_jour_row_of_a_lone_mention():
+    result = _triage(
+        _row(
+            volume_heures_debut=1,
+            citation_exacte=(
+                "Chaque journée travaillée au-delà du nombre de jours prévu dans "
+                "la convention de forfait est majorée de 10 %."
+            ),
+        )
+    )
+    assert len(result) == 1
+    assert result.loc[0, "reference"] == "T00000000001"
+    assert result.loc[0, "nature"] == "aucune_mention"
+    assert pd.isna(result.loc[0, "citation_exacte"])
+
+
+def test_triage_keeps_the_reference_when_other_mentions_survive():
+    result = _triage(
+        _row(
+            volume_heures_debut=1,
+            citation_exacte="Chaque journée travaillée au-delà du forfait est majorée de 10 %.",
+        ),
+        _row(
+            volume_heures_debut=1,
+            volume_heures_fin=8,
+            citation_exacte="Les heures au-delà de huit heures sont majorées de 25 %.",
+        ),
+    )
+    assert len(result) == 1
+    assert result.loc[0, "periode_decompte"] == "hebdomadaire"
+    assert result.loc[0, "nature"] == "regle_conventionnelle"
+
+
+def test_triage_marks_the_other_unit_volume_rows_as_noise():
+    result = _triage(
+        _row(
+            volume_heures_debut=1,
+            citation_exacte="Les heures supplémentaires sont majorées de 25 %.",
+        ),
+        _row(
+            reference="T00000000002",
+            volume_heures_debut=1,
+            citation_exacte="Les heures effectuées le samedi sont majorées de 50 %.",
+        ),
+    )
+    assert len(result) == 2
+    for i in (0, 1):
+        assert result.loc[i, "periode_decompte_statut"] == "bruit_volume_1"
+        assert result.loc[i, "periode_decompte_source"] == "bruit_volume_1"
+        assert pd.isna(result.loc[i, "periode_decompte"])
+
+
+def test_triage_ignores_determined_unit_volume_rows():
+    # A unit-volume tier already resolved to annual is kept, even when its
+    # citation also mentions a forfait jour.
+    result = _triage(
+        _row(
+            volume_heures_debut=1,
+            citation_exacte=(
+                "Au-delà du quota annuel, chaque journée travaillée au-delà du "
+                "forfait est majorée de 10 %."
+            ),
+        )
+    )
+    assert len(result) == 1
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "impute"
+    assert result.loc[0, "periode_decompte_source"] == "contingent_annuel"

@@ -650,3 +650,34 @@ File de relecture par année, avant → après :
 | Après | 37 | 50 | 65 | 75 | 89 | 71 | 81 | 71 | **539** |
 
 Le nombre de lignes finales est inchangé (39 224) : les leviers ne font que combler `periode_decompte` sur des lignes déjà présentes. Il reste 8 `rappel` en file (sans valeur LLM, vides).
+
+## Étape 21 — Triage des volumes `(1, ∞)` de la file de relecture (approuvé le 2026-12-16)
+
+**Contexte** : la file de relecture (539 lignes après l'étape 20) contient 394 lignes avec un volume, dont 112 portent le volume `(1, ∞)` : le « 1 » est l'unité du taux horaire, pas une borne de palier. La période de référence n'y est donc lisible par aucune règle numérique. L'analyse de ces 112 citations montre qu'elles ne relèvent que de trois cas : un contingent ou quota **annuel** explicite, une règle de **forfait jours** (hors du périmètre des heures supplémentaires au sens horaire), et le reste — des règles ponctuelles à faible généralité (déclencheurs particuliers, périmètres de catégorie, taux globaux sans période) qui ne justifient pas de relecture manuelle. Les 891 autres lignes à volume 1 déjà résolues (hors file) ne sont pas touchées : les règles ci-dessous ne s'appliquent qu'aux lignes de la file.
+
+**Décision** : pour les lignes de la file au volume `(1, ∞)` (statut `ambigu`), dans l'ordre :
+
+1. **Contingent/quota annuel** : la citation contient « contingent » ou « quota » **et** « annuel » → `periode_decompte = annuel`, `periode_decompte_source = "contingent_annuel"` (dans `add_periode_decompte`, après le dernier recours `rappel`). Statut dérivé : `impute` sans valeur LLM, `corrige` si le LLM disait `trimestriel`.
+2. **Forfait jours** (hors champ) : la citation contient « forfait » **et** « jour/journée » → la ligne est **supprimée** du dataset (nouvelle fonction `triage_volume1`, appelée après le drop RCC) ; une référence dont toutes les mentions sont supprimées est conservée comme document sans mention (`aucune_mention`), comme dans l'étape 17.
+3. **Bruit** : toute autre ligne → `periode_decompte` restant vide, nouveau statut `bruit_volume_1` (et `periode_decompte_source = "bruit_volume_1"`), donc **hors file de relecture**. C'est un statut distinct de `sans_valeur`, qui par définition ne s'applique qu'aux mentions sans rang, sans volume et sans valeur LLM : ces lignes portent bien un volume.
+
+La règle 1 prime sur la règle 2 (un contingent annuel mentionnant un forfait jours reste `annuel` et n'est pas supprimée). Les lignes déjà résolues (statut autre que `ambigu`) ne sont jamais touchées, quel que soit leur volume.
+
+**Vocabulaire** : nouveau statut `bruit_volume_1` dans `periode_decompte_statut`/`periode_decompte_source`. À signaler aux consommateurs de la sortie.
+
+### Résultat (2018–2025)
+
+Les 112 lignes de la file au volume `(1, ∞)` sortent toutes de la relecture :
+
+- **Règle 1** : 3 lignes → `annuel` (`T08620000960` « quota annuel de 160 heures » et `T02621003089` « contingent annuel de branche de 70 heures » en `impute` ; `T04425065843` en `corrige`, le LLM disait `trimestriel`).
+- **Règle 2** : 7 lignes forfait jours supprimées (`T01318001597`, `T01425061840`, `T01725062001`, `T03322010180`, `T06225063825`, `T06923060456`, `T07722007545`) ; 4 références orphelines conservées en `aucune_mention` (`T01318001597`, `T01425061840`, `T03322010180`, `T06923060456`).
+- **Règle 3** : 102 lignes → `bruit_volume_1`, `periode_decompte` vide.
+
+Aucune des 112 lignes n'est candidate RCC (0 `in_natura`) : le nombre de candidats RCC est inchangé (2 306), comme `sans_valeur` (10 516), `conserve` (13 615) et le reste de la file — zéro retour en `ambigu`. Lignes finales : 39 224 → **39 221** (−7 suppressions, +4 documents sans mention).
+
+File de relecture par année, avant → après :
+
+| Année | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| Avant | 37 | 50 | 65 | 75 | 89 | 71 | 81 | 71 | 539 |
+| Après | 28 | 39 | 50 | 54 | 79 | 51 | 65 | 61 | **427** |
