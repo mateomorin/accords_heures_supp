@@ -681,3 +681,59 @@ File de relecture par année, avant → après :
 |---|---|---|---|---|---|---|---|---|---|
 | Avant | 37 | 50 | 65 | 75 | 89 | 71 | 81 | 71 | 539 |
 | Après | 28 | 39 | 50 | 54 | 79 | 51 | 65 | 61 | **427** |
+
+## Étape 22 — Sortie de file des `trimestriel_non_confirme` (approuvée le 2026-12-16)
+
+**Contexte** : la file de relecture (427 lignes après l'étape 21) est dominée par `trimestriel_non_confirme` : 192 lignes (45 %), les lignes dont le LLM a lu `trimestriel` et qu'aucune règle n'a confirmée. L'analyse de ces 192 lignes montre que la plupart portent un signal qui fixe la période : 69 n'ont ni rang, ni volume (la valeur `trimestriel` n'est adossée à aucun palier) ; les 123 restantes ont un rang et/ou un volume, et dans 76 cas leur propre palier — ou la citation sur laquelle il repose — écarte le `trimestriel` incertain : le point de départ du palier tombe dans une bande correspondant à un trimestre ou un quadrimestre réel, le volume seul borne un trimestre ou une année, la citation nomme un cycle de N semaines dont le palier porte le seuil, ou nomme directement la période.
+
+Contrainte d'usage : l'extraction de la période par formules (« 8 × 4 semaines », « heures × 4 × 4,33 ») est exclue comme trop incertaine. Les bandes ci-dessous sont un signal numérique indépendant (le point de départ du palier), pas une formule réécrite de la citation.
+
+**Décision** : périmètre = la ligne que aucune règle ne détermine, dont le LLM a lu `trimestriel` et qui porte un rang ou un volume ; les `rappel` (étape 20) sont laissés à leur règle. Dans `add_periode_decompte`, entre la règle texte (étape 19) et la période partagée du barème (étape 20) ; le premier signal qui fixe la période l'emporte, dans l'ordre : bandes, texte, cycle.
+
+1. **Sans valeur** : les lignes sans rang ni volume sortent de la file en `sans_valeur` (valeur vide, source `trimestriel_non_confirme`) : un `trimestriel` sans aucun palier n'est pas une période à relire.
+2. **Bandes du point de départ du palier** — base = rang de début − volume de début (rang − 1 sans volume) :
+   - base dans [419, 560] (et fin de palier ≤ 599 si bornée) → `trimestriel`, `source = "bande_rang"` ;
+   - base dans [605, 747] (et fin ≤ 799 si bornée) → `quadrimestre`, `source = "bande_rang"` ;
+   - palier sans rang : volume de début dans [420, 559] (fin ≤ 559 si bornée) → `trimestriel` ; dans [1400, 1974] (fin ≤ 1974 si bornée) → `annuel` ; `source = "bande_volume"`.
+
+   Ces bandes ne chevauchent pas les règles volume R4 existantes (qui exigent une valeur LLM nulle, `hebdomadaire` ou `mensuel`) — c'est pourquoi ces lignes restaient en file.
+3. **Période nommée dans la citation** (`source = "texte"`, réutilisé), dans l'ordre : « se fera/fait au mois le mois » → `mensuel` ; « 17 ou 18 semaines » (chiffres ou « dix-sept/dix-huit ») → `quadrimestre` ; « semestre » → `semestriel` ; « 1607 heures » → `annuel` ; « 910 heures » → `semestriel` ; fenêtre « 1er X au 31 Y » → nombre de mois (3 → `trimestriel`, 4 → `quadrimestre`, 6 → `semestriel`, 12 → `annuel`).
+4. **Cycle de semaines ancré sur le palier** (`source = "cycle_semaines"`), dans l'ordre :
+   - « X heures (base N semaines) » / « X heures pour/sur un cycle de N semaines » avec une borne du palier à X ;
+   - « cycle soit X heures » avec X = N × 35 (2 ≤ N ≤ 6) et le rang à X + 1 ;
+   - « au-delà de X heures » avec X = N × 35 (2 ≤ N ≤ 6) et le rang dans [X + 1, X + 49] — si plusieurs seuils atteignent le palier, le plus proche (le plus grand X) l'ancre ;
+   - « cycle de N semaines » dans le texte avec (rang − 1) // 35 = N (2 ≤ N ≤ 6).
+
+   → valeur `N semaines`.
+5. **Drop des paliers « à la journée »** : extension du drop des bas rangs de l'étape 12 — un palier dont la citation déclare la majoration « à la journée » / « de la journée » avec un rang < 24 est supprimé du dataset.
+
+Statuts dérivés comme partout : le `trimestriel` du LLM confirmé par la période résolue → `conserve` (bandes trimestrielles), contredit → `corrige`.
+
+**Sécurité du barème** : une ligne résolue peut ancrer la période partagée de sa mention (étape 20). Vérifié sur les citations mixtes (plusieurs périodes dans la même citation) : des paliers ancrés sur des périodes différentes bloquent le partage, et les paliers sans signal propre restent en file — c'est le cas de `T01424061405` (« au-delà de 140 heures sur la période de référence de 4 semaines civiles… au-delà de 175 heures… de 5 semaines civiles… au-delà de 43/44 heures hebdomadaires ») : les paliers 141 et 176 sont résolus chacun sur leur période (`4 semaines`, `5 semaines`), les paliers hebdomadaires 44/45 restent en file.
+
+**Vocabulaire** : trois nouvelles sources `bande_rang`, `bande_volume`, `cycle_semaines` dans `periode_decompte_source`. Aucune valeur de période nouvelle (`quadrimestre` et `N semaines` existent depuis l'étape 19).
+
+### Résultat (2018–2025)
+
+145 des 192 `trimestriel_non_confirme` sortent de la file, plus 2 lignes `copie_indeterminee` de `T01424061405` (valeur LLM `trimestriel` masquée par le statut de copie) résolues par le cycle :
+
+- **Sans valeur** : 69 lignes → `sans_valeur` (valeur vide).
+- **Bandes** : 34 lignes — 24 en rang (13 `trimestriel` en `conserve`, 11 `quadrimestre` en `corrige`), 10 en volume (3 `trimestriel` en `conserve`, 7 `annuel` en `corrige`).
+- **Cycle** : 29 lignes en `corrige` → `2 semaines` (11), `3 semaines` (7), `4 semaines` (8), `5 semaines` (3), dont les 2 lignes de `T01424061405` (palier 141 → `4 semaines`, palier 176 → `5 semaines`, seuil le plus proche).
+- **Texte** : 11 lignes en `corrige` → `semestriel` (4), `mensuel` (3), `annuel` (2), `quadrimestre` (2).
+- **Drop** : 2 lignes de `T07522046320` supprimées — « Le décompte des heures supplémentaires s'apprécie à la journée de la façon suivante : la 8ème et la 9ème heure de la journée sont majorées de 25 % ; au-delà de la 9ème heure de la journée… ».
+
+Le drop « à la journée » attrape aussi 2 lignes de `T07520026772` (2018, en file comme `rang_sous_15`) : « majoration de 25 % pour la 8ème, 9ème heure de la journée. majoration de 50 % au-delà de la 9ème heure de la journée » — paliers journaux au même titre que `T07522046320`.
+
+Les `rappel` dont la valeur LLM `trimestriel` était conservée (étape 20) ne sont pas revalorisés par cette étape.
+
+**Invariants** : candidats RCC (2 306) et décisions `in_natura` (423) inchangés — les citations supprimées ne portent pas de marqueur RCC ; `aucune_mention` (6 269), `bruit_volume_1` (102) et `impute` (7 162) inchangés ; aucune ligne résolue avant cette étape ne revient en `ambigu` (les 145 modifications en place et les 4 suppressions partent toutes d'un état ambigu) ; `sans_valeur` 10 516 → **10 585** (+69). Lignes finales : 39 221 → **39 217** (−4).
+
+File de relecture par année, avant → après :
+
+| Année | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| Avant | 28 | 39 | 50 | 54 | 79 | 51 | 65 | 61 | 427 |
+| Après | 15 | 34 | 37 | 44 | 40 | 31 | 41 | 36 | **278** |
+
+Les 47 lignes restantes (27 références) forment un résidu hétérogène : extractions par formule (« 8 × 4 » / « 8 × 5 », `T01718000083`, `T05419000914` — exclues par la contrainte sans formule), « bimestre » hors du vocabulaire des périodes (`T09422009265`, `T04523005575`), « 15 jours » (`T07524070223`), échelles multi-seuils (`T06724062240`/`T06724062243` — 6 lignes), base hors bandes (`T08122002127`, 350 h), pourcentage (`T04524061087`), 848 h avec « au mois le mois » dans un contexte non mensuel (`T03624060187`), et 17 autres références sans signal décisif (`A07520034375`, `T00624061236`, `T01422005444`/`T01422005445` (55 h), `T03324061950`, `T04725061071`, `T05625062824`, `T06018000059`, `T06322004382`, `T06719003175`, `T06922019833`, `T07523060069`, `T07524072425`, `T09223061908`, `T09424061666`, `T09524060967`, `T20A25060286`).

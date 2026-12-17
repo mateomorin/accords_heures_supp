@@ -59,6 +59,7 @@ PATTERN_INTRADAY = (
     r"(?i)\b\d{1,2}h\s*(?:à|et)\s+\d{1,2}h(?!\d)"
     r"|\b(?:après|avant)\s+\d{1,2}h(?!\d)"
 )
+PATTERN_INTRADAY_JOURNEE = r"(?i)\b(?:à la|de la)\s+journ[ée]e\b"
 PATTERN_PART_TIME_WEEKLY = (
     r"(?i)(\d{1,2}(?:[.,]\d+)?)\s*(?:\w{0,4})?\s*heures?\b"
     r"[^.;:\n]{0,25}?"
@@ -249,17 +250,26 @@ def _citation_has_part_time_weekly(citation: str) -> bool:
 
 
 def drop_intraday_and_part_time_tiers(df: pd.DataFrame) -> pd.DataFrame:
-    """Drop low-rank tiers whose value is a time of day or a part-time weekly base."""
+    """
+    Drop tiers whose value is a time of day or a part-time weekly base.
+
+    A tier is intraday when it is stated per day ("à/de la journée") with a
+    sub-24 h rank, or a low-rank tier carrying time-of-day or part-time
+    weekly wording.
+    """
+    citations = df["citation_exacte"].fillna("").map(_normalise_citation)
     low_rank = (
         df["rang_debut"].between(14, 24, inclusive="neither")
         | df["rang_fin"].between(14, 24, inclusive="neither")
     )
-    if not low_rank.any():
+    journee = citations.str.contains(PATTERN_INTRADAY_JOURNEE, regex=True) & (
+        df["rang_debut"].lt(24) | df["rang_fin"].lt(24)
+    )
+    if not (low_rank.any() or journee.any()):
         return df
-    citations = df["citation_exacte"].fillna("").map(_normalise_citation)
     intraday = low_rank & citations.str.contains(PATTERN_INTRADAY, regex=True)
     part_time = low_rank & citations.map(_citation_has_part_time_weekly)
-    to_drop = intraday | part_time
+    to_drop = intraday | part_time | journee
     return df.drop(index=to_drop[to_drop].index).reset_index(drop=True)
 
 
@@ -405,6 +415,161 @@ def _text_reference_period(citation: str) -> str | None:
     return None
 
 
+_UNCONFIRMED_MONTHS = {
+    "janvier": 1,
+    "février": 2,
+    "mars": 3,
+    "avril": 4,
+    "mai": 5,
+    "juin": 6,
+    "juillet": 7,
+    "août": 8,
+    "septembre": 9,
+    "octobre": 10,
+    "novembre": 11,
+    "décembre": 12,
+}
+_UNCONFIRMED_WINDOW = re.compile(
+    r"(?i)\b1er\s+(janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)"
+    r"\s+au\s+31\s+(janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)\b"
+)
+_UNCONFIRMED_TEXT = (
+    (re.compile(r"(?i)\bse\s+(?:fera|fait)\s+au\s+mois\s+le\s+mois"), "mensuel"),
+    (re.compile(r"(?i)\b(?:17|dix[- ]?sept|18|dix[- ]?huit)\s+semaines"), "quadrimestre"),
+    (re.compile(r"(?i)\bsemestre"), "semestriel"),
+    (re.compile(r"(?i)\b1607\s+heures"), "annuel"),
+    (re.compile(r"(?i)\b910\s+heures"), "semestriel"),
+)
+_WEEK_COUNT = {
+    "deux": 2,
+    "quatre": 4,
+    "cinq": 5,
+    "six": 6,
+    "huit": 8,
+    "dix": 10,
+    "treize": 13,
+    "quatorze": 14,
+}
+_CYCLE_N = r"(\d{1,2}|deux|quatre|cinq|six|huit|dix|treize|quatorze)"
+_CYCLE_PAIR_PAREN = re.compile(
+    r"(?i)\b([\d][\d\.,]*)\s*(?:h|heures)[^(\d]{0,30}?\(\s*(?:base|cycles?\s+de)\s*"
+    + _CYCLE_N
+    + r"\s+semaines\s*\)"
+)
+_CYCLE_PAIR_INLINE = re.compile(
+    r"(?i)\b([\d][\d\.,]*)\s*(?:h|heures)\s+(?:pour|sur)\s+un\s+cycle\s+de\s+"
+    + _CYCLE_N
+    + r"\s+semaines"
+)
+_CYCLE_SOIT = re.compile(r"(?i)\bcycle\s+soit\s+([\d][\d\.,]*)\s*(?:h|heures)\b")
+_AU_DELA_HEURES = re.compile(r"(?i)\bau[-\s]delà\s+de\s+([\d][\d\.,]*)\s*(?:h|heures)\b")
+_CYCLE_DE_N_SEMAINES = re.compile(r"(?i)\bcycles?\s+de\s+" + _CYCLE_N + r"\s+semaines\b")
+
+
+def _week_count(token: str) -> int | None:
+    token = token.lower()
+    if token in _WEEK_COUNT:
+        return _WEEK_COUNT[token]
+    try:
+        return int(token)
+    except ValueError:
+        return None
+
+
+def _hours(token: str) -> float | None:
+    try:
+        return float(token.replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _unconfirmed_trimestriel_period(
+    citation: str, rmin: float, rmax: float, vmin: float, vmax: float
+) -> tuple[str, str] | None:
+    """
+    Resolve a trimestriel-unconfirmed row from its own tier and citation.
+
+    The row is the one the LLM read as trimestriel and no rule confirmed;
+    the function returns (period, source) or None. The tier base (the
+    worked hours the tier starts after) decides first:
+    419-560 h is trimestriel, 605-747 h quadrimestre; a volume-only tier of
+    420-559 h is trimestriel and one of 1400-1974 h is annual. Period wording
+    in the citation decides next (monthly settlement, a 17-18 week period,
+    semestre, 1607 or 910 hours, a "1er X au 31 Y" window), then an explicit
+    week cycle anchored on the tier: "X heures (base/cycles de N semaines)",
+    "cycle soit X heures" and "au-delà de X heures" with X = N x 35 (the
+    closest X when several reach the tier), and "cycle de N semaines" with
+    the rank one hour above a N-week base.
+    """
+    if not pd.isna(rmin):
+        base = rmin - (vmin if not pd.isna(vmin) else 1)
+        if 419 <= base <= 560 and (pd.isna(rmax) or rmax <= 599):
+            return "trimestriel", "bande_rang"
+        if 605 <= base <= 747 and (pd.isna(rmax) or rmax <= 799):
+            return "quadrimestre", "bande_rang"
+    if pd.isna(rmin) and not pd.isna(vmin):
+        if 420 <= vmin <= 559 and (pd.isna(vmax) or vmax <= 559):
+            return "trimestriel", "bande_volume"
+        if 1400 <= vmin <= 1974 and (pd.isna(vmax) or vmax <= 1974):
+            return "annuel", "bande_volume"
+    for pattern, period in _UNCONFIRMED_TEXT:
+        if pattern.search(citation):
+            return period, "texte"
+    m = _UNCONFIRMED_WINDOW.search(citation)
+    if m:
+        months = (_UNCONFIRMED_MONTHS[m.group(2)] - _UNCONFIRMED_MONTHS[m.group(1)] + 1) % 12
+        period = {3: "trimestriel", 4: "quadrimestre", 6: "semestriel", 12: "annuel"}.get(months)
+        if period:
+            return period, "texte"
+    pairs = []
+    for rx in (_CYCLE_PAIR_PAREN, _CYCLE_PAIR_INLINE):
+        for m in rx.finditer(citation):
+            x, n = _hours(m.group(1)), _week_count(m.group(2))
+            if x is not None and n is not None:
+                pairs.append((x, n))
+    for x, n in pairs:
+        if (
+            (not pd.isna(rmax) and abs(rmax - x) <= 0.51)
+            or (not pd.isna(rmin) and abs(rmin - x - 1) <= 0.51)
+            or (not pd.isna(vmax) and abs(vmax - x) <= 0.51)
+            or (not pd.isna(vmin) and abs(vmin - x) <= 0.51)
+        ):
+            return f"{n} semaines", "cycle_semaines"
+    m = _CYCLE_SOIT.search(citation)
+    if m:
+        x = _hours(m.group(1))
+        if (
+            x is not None
+            and x % 35 == 0
+            and 2 <= int(x // 35) <= 6
+            and not pd.isna(rmin)
+            and abs(rmin - x - 1) <= 0.51
+        ):
+            return f"{int(x // 35)} semaines", "cycle_semaines"
+    # Several "au-delà de X heures" anchors can reach the tier; the closest
+    # base (the largest X) is the one the tier starts after.
+    best = None
+    for m in _AU_DELA_HEURES.finditer(citation):
+        x = _hours(m.group(1))
+        if (
+            x is not None
+            and x % 35 == 0
+            and 2 <= int(x // 35) <= 6
+            and not pd.isna(rmin)
+            and x + 1 - 0.51 <= rmin <= x + 49 + 0.51
+        ):
+            best = x if best is None or x > best else best
+    if best is not None:
+        return f"{int(best // 35)} semaines", "cycle_semaines"
+    if not pd.isna(rmin):
+        k = int((rmin - 1) // 35)
+        if 2 <= k <= 6 and any(
+            _week_count(m.group(1)) == k for m in _CYCLE_DE_N_SEMAINES.finditer(citation)
+        ):
+            return f"{k} semaines", "cycle_semaines"
+    return None
+
+
 def _citation_shared_period(g: pd.DataFrame) -> str | None:
     """
     Return the reference period shared by the tiers of one mention.
@@ -538,6 +703,15 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     par/chaque mois). Several distinct signals leave the row undetermined.
     Rows whose LLM value is kept and the sans_valeur rows are not touched, so
     an undetermined mention without rank or volume stays blank.
+
+    A row the LLM read as trimestriel without a confirming rule stays in the
+    re-reading queue unless its own tier pins a period: a tier base of
+    419-560 h is trimestriel, 605-747 h quadrimestre, a volume-only tier of
+    420-559 h is trimestriel and one of 1400-1974 h is annual. Period wording
+    in the citation (monthly settlement, a 17-18 week period, semestre, 1607
+    or 910 hours, a "1er X au 31 Y" window) and an explicit week cycle
+    anchored on the tier resolve the rest. A value-less unconfirmed row
+    becomes sans_valeur.
 
     The tiers of a mention count on the same reference period: a mention
     holding the statutory 8/9 scale is weekly (its doubled 16/17 form is
@@ -811,6 +985,37 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     inferred.loc[text_mask] = text_period[text_mask]
     source.loc[text_mask] = "texte"
 
+    # Trimestriel-unconfirmed rows: the LLM read trimestriel and no rule
+    # confirmed it. The rows whose own tier or citation pins a period are
+    # resolved here; the value-less ones become sans_valeur in the status
+    # block. Reminder rows are left to the rappel rule.
+    tnc = undetermined & inferred.isna() & llm.eq("trimestriel") & ~no_value
+    tnc = tnc & ~df["nature"].eq("rappel")
+    tnc_resolved = pd.Series(False, index=df.index)
+    if tnc.any():
+        tnc_idx = tnc[tnc].index
+        bounds = df.loc[
+            tnc_idx, ["rang_debut", "rang_fin", "volume_heures_debut", "volume_heures_fin"]
+        ]
+        rmin = bounds.iloc[:, :2].min(axis=1)
+        rmax = bounds.iloc[:, :2].max(axis=1)
+        vmin = bounds.iloc[:, 2:].min(axis=1)
+        vmax = bounds.iloc[:, 2:].max(axis=1)
+        got = pd.Series(
+            [
+                _unconfirmed_trimestriel_period(cit, a, b, c, d)
+                for cit, a, b, c, d in zip(
+                    citations.loc[tnc_idx], rmin, rmax, vmin, vmax, strict=True
+                )
+            ],
+            index=tnc_idx,
+            dtype=object,
+        )
+        resolved = got.dropna().index
+        inferred.loc[resolved] = [p for p, _ in got.loc[resolved]]
+        source.loc[resolved] = [s for _, s in got.loc[resolved]]
+        tnc_resolved.loc[resolved] = True
+
     # Shared period: the tiers of one mention count on the same reference
     # period. A mention holding the statutory 8/9 scale is weekly (16/17 its
     # doubled biweekly form); otherwise its undetermined tiers take the period
@@ -863,7 +1068,8 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     status.loc[~has_llm & ~has_inferred] = "ambigu"
     trimestriel_unconfirmed = (llm == "trimestriel") & ~has_inferred
     status.loc[trimestriel_unconfirmed] = "ambigu"
-    last_resort = text_mask | shared_mask | rappel_mask | annual_contingent_mask
+    status.loc[trimestriel_unconfirmed & no_value] = "sans_valeur"
+    last_resort = text_mask | shared_mask | rappel_mask | annual_contingent_mask | tnc_resolved
     status.loc[conflicting_base & ~last_resort] = "ambigu"
     status.loc[unresolved_copy & ~last_resort] = "ambigu"
     status.loc[volume_hors_bande & ~last_resort] = "ambigu"
@@ -889,7 +1095,7 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     reason.loc[(status == "ambigu") & reason.isna()] = "volume_non_traite"
 
     df["periode_decompte"] = inferred.where(has_inferred, llm)
-    df.loc[status == "ambigu", "periode_decompte"] = np.nan
+    df.loc[status.isin(["ambigu", "sans_valeur"]), "periode_decompte"] = np.nan
     source.loc[has_llm & ~has_inferred] = "llm"
     unresolvable = status.isin(["ambigu", "sans_valeur"])
     source.loc[unresolvable] = reason[unresolvable]

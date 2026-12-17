@@ -459,10 +459,11 @@ def test_quarterly_band_without_llm_is_annual():
     assert result.loc[0, "periode_decompte_source"] == "rang"
 
 
-def test_quarterly_band_with_a_llm_value_is_left_ambiguous():
+def test_quarterly_band_with_a_llm_value_is_confirmed_by_the_rank():
     result = _treat(_row(rang_debut=455, periode_decompte="trimestriel"))
-    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
-    assert result.loc[0, "periode_decompte_source"] == "trimestriel_non_confirme"
+    assert result.loc[0, "periode_decompte"] == "trimestriel"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+    assert result.loc[0, "periode_decompte_source"] == "bande_rang"
 
 
 def test_rank_above_2200_is_annual():
@@ -668,10 +669,10 @@ def test_missing_value_without_evidence_is_sans_valeur():
     assert result.loc[0, "periode_decompte_source"] == "sans_valeur"
 
 
-def test_existing_quarterly_value_is_left_ambiguous():
+def test_existing_quarterly_value_without_a_tier_is_sans_valeur():
     result = _treat(_row(periode_decompte="trimestriel"))
     assert pd.isna(result.loc[0, "periode_decompte"])
-    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_statut"] == "sans_valeur"
     assert result.loc[0, "periode_decompte_source"] == "trimestriel_non_confirme"
 
 
@@ -949,10 +950,11 @@ def test_monthly_llm_with_volume_between_49_and_108_is_kept():
     assert result.loc[0, "periode_decompte_statut"] == "conserve"
 
 
-def test_quarterly_llm_with_large_volume_is_left_ambiguous():
+def test_quarterly_llm_with_a_quarterly_volume_is_confirmed():
     result = _treat(_row(volume_heures_debut=455, periode_decompte="trimestriel"))
-    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
-    assert result.loc[0, "periode_decompte_source"] == "trimestriel_non_confirme"
+    assert result.loc[0, "periode_decompte"] == "trimestriel"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+    assert result.loc[0, "periode_decompte_source"] == "bande_volume"
 
 
 def test_semester_llm_with_large_volume_is_kept():
@@ -1023,7 +1025,7 @@ def test_one_week_is_hebdomadaire():
     assert result.loc[0, "periode_decompte_statut"] == "corrige"
 
 
-def test_multiple_n_semaines_stays_ambiguous():
+def test_multiple_n_semaines_is_confirmed_by_the_quarterly_rank():
     result = _treat(
         _row(
             rang_debut=421,
@@ -1031,9 +1033,9 @@ def test_multiple_n_semaines_stays_ambiguous():
             citation_exacte="en moyenne sur la période de référence de 10 ou 12 semaines",
         )
     )
-    assert pd.isna(result.loc[0, "periode_decompte"])
-    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
-    assert result.loc[0, "periode_decompte_source"] == "trimestriel_non_confirme"
+    assert result.loc[0, "periode_decompte"] == "trimestriel"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+    assert result.loc[0, "periode_decompte_source"] == "bande_rang"
 
 
 def test_quatorzaine_is_two_weeks():
@@ -1324,3 +1326,309 @@ def test_triage_ignores_determined_unit_volume_rows():
     assert result.loc[0, "periode_decompte"] == "annuel"
     assert result.loc[0, "periode_decompte_statut"] == "impute"
     assert result.loc[0, "periode_decompte_source"] == "contingent_annuel"
+
+
+# --- Trimestriel unconfirmed: the LLM said trimestriel, no rule confirmed it ---
+
+
+def test_unconfirmed_quarterly_rank_band_is_trimestriel():
+    result = _treat(_row(rang_debut=456, periode_decompte="trimestriel"))
+    assert result.loc[0, "periode_decompte"] == "trimestriel"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+    assert result.loc[0, "periode_decompte_source"] == "bande_rang"
+
+
+def test_unconfirmed_quadrimestre_rank_band():
+    result = _treat(_row(rang_debut=677, rang_fin=744, periode_decompte="trimestriel"))
+    assert result.loc[0, "periode_decompte"] == "quadrimestre"
+    assert result.loc[0, "periode_decompte_statut"] == "corrige"
+    assert result.loc[0, "periode_decompte_source"] == "bande_rang"
+
+
+def test_unconfirmed_rank_outside_the_bands_stays_ambiguous():
+    result = _treat(_row(rang_debut=400, periode_decompte="trimestriel"))
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+    assert result.loc[0, "periode_decompte_source"] == "trimestriel_non_confirme"
+
+
+def test_unconfirmed_rank_band_does_not_cross_the_band_end():
+    result = _treat(_row(rang_debut=456, rang_fin=650, periode_decompte="trimestriel"))
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+
+
+def test_unconfirmed_annual_volume_band():
+    result = _treat(_row(volume_heures_debut=1607, periode_decompte="trimestriel"))
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_statut"] == "corrige"
+    assert result.loc[0, "periode_decompte_source"] == "bande_volume"
+
+
+def test_unconfirmed_volume_outside_the_bands_stays_ambiguous():
+    result = _treat(_row(volume_heures_debut=600, periode_decompte="trimestriel"))
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+
+
+def test_unconfirmed_monthly_settlement_wording_is_mensuel():
+    result = _treat(
+        _row(
+            volume_heures_debut=11,
+            periode_decompte="trimestriel",
+            citation_exacte="L'appréciation des heures supplémentaires se fera au mois le mois.",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "mensuel"
+    assert result.loc[0, "periode_decompte_statut"] == "corrige"
+    assert result.loc[0, "periode_decompte_source"] == "texte"
+
+
+def test_unconfirmed_seventeen_eighteen_weeks_is_quadrimestre():
+    result = _treat(
+        _row(
+            rang_debut=775,
+            periode_decompte="trimestriel",
+            citation_exacte="En fin de période de 17 semaines et de 18 semaines.",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "quadrimestre"
+    assert result.loc[0, "periode_decompte_source"] == "texte"
+
+
+def test_unconfirmed_semester_wording_is_semestriel():
+    result = _treat(
+        _row(
+            volume_heures_debut=271,
+            periode_decompte="trimestriel",
+            citation_exacte="A défaut de compensation avant la fin du semestre civil.",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "semestriel"
+    assert result.loc[0, "periode_decompte_source"] == "texte"
+
+
+def test_unconfirmed_annual_hours_wording_is_annuel():
+    result = _treat(
+        _row(
+            volume_heures_debut=146,
+            periode_decompte="trimestriel",
+            citation_exacte="au-delà de 1 607 heures et non rémunérée en cours de mois",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "annuel"
+    assert result.loc[0, "periode_decompte_source"] == "texte"
+
+
+def test_unconfirmed_semester_hours_wording_is_semestriel():
+    result = _treat(
+        _row(
+            volume_heures_debut=1,
+            volume_heures_fin=120,
+            periode_decompte="trimestriel",
+            citation_exacte="Celles accomplies au-delà de 910 heures sur la période de référence.",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "semestriel"
+    assert result.loc[0, "periode_decompte_source"] == "texte"
+
+
+def test_unconfirmed_date_window_is_quadrimestre():
+    result = _treat(
+        _row(
+            volume_heures_debut=568.4,
+            periode_decompte="trimestriel",
+            citation_exacte=(
+                "les heures effectuées au-delà de 568,4H sur la période courant "
+                "du 1er septembre au 31 décembre 2020"
+            ),
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "quadrimestre"
+    assert result.loc[0, "periode_decompte_source"] == "texte"
+
+
+def test_unconfirmed_week_cycle_pair_anchors_each_tier():
+    citation = (
+        "au-delà de 16 heures supplémentaires (cycles de 2 semaines), de 24 heures "
+        "(cycles de 3 semaines), de 32 heures (cycles de 4 semaines)"
+    )
+    result = _treat(
+        _row(
+            volume_heures_debut=16,
+            volume_heures_fin=16,
+            periode_decompte="trimestriel",
+            citation_exacte=citation,
+        ),
+        _row(
+            volume_heures_debut=24,
+            volume_heures_fin=24,
+            periode_decompte="trimestriel",
+            citation_exacte=citation,
+        ),
+        _row(
+            volume_heures_debut=32,
+            volume_heures_fin=32,
+            periode_decompte="trimestriel",
+            citation_exacte=citation,
+        ),
+    )
+    assert result["periode_decompte"].tolist() == ["2 semaines", "3 semaines", "4 semaines"]
+    assert (result["periode_decompte_source"] == "cycle_semaines").all()
+
+
+def test_unconfirmed_week_cycle_base_with_rank():
+    citation = (
+        "Les heures comprises entre 134,4h (soit 134h24mn) et 140h (base 4 semaines) "
+        "ou entre 168h et 175h (base 5 semaines) sont payées à 100 %."
+    )
+    result = _treat(
+        _row(
+            rang_debut=135,
+            rang_fin=140,
+            volume_heures_debut=134.4,
+            volume_heures_fin=140,
+            periode_decompte="trimestriel",
+            citation_exacte=citation,
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "4 semaines"
+    assert result.loc[0, "periode_decompte_statut"] == "corrige"
+    assert result.loc[0, "periode_decompte_source"] == "cycle_semaines"
+
+
+def test_unconfirmed_cycle_soit_x_heures():
+    result = _treat(
+        _row(
+            rang_debut=106,
+            periode_decompte="trimestriel",
+            citation_exacte=(
+                "les heures qui dépassent la durée de travail effectif attendu "
+                "sur le cycle soit 105 heures"
+            ),
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "3 semaines"
+    assert result.loc[0, "periode_decompte_source"] == "cycle_semaines"
+
+
+def test_unconfirmed_au_dela_x_heures_on_the_period():
+    citation = "Les heures effectuées au-delà de 70 heures sur la période sont majorées."
+    result = _treat(
+        _row(rang_debut=71, rang_fin=86, periode_decompte="trimestriel", citation_exacte=citation),
+        _row(rang_debut=87, periode_decompte="trimestriel", citation_exacte=citation),
+    )
+    assert result["periode_decompte"].tolist() == ["2 semaines", "2 semaines"]
+    assert (result["periode_decompte_source"] == "cycle_semaines").all()
+
+
+def test_unconfirmed_cycle_de_n_semaines_anchored_on_the_rank():
+    citation = (
+        "Dans le cadre d'un cycle de 2 semaines : entre la 71ème heure et la 78ème heure. "
+        "Dans le cadre d'un cycle de 3 semaines : entre la 106ème heure et la 117ème heure."
+    )
+    result = _treat(
+        _row(rang_debut=71, rang_fin=78, periode_decompte="trimestriel", citation_exacte=citation),
+        _row(
+            rang_debut=106,
+            rang_fin=117,
+            periode_decompte="trimestriel",
+            citation_exacte=citation,
+        ),
+    )
+    assert result["periode_decompte"].tolist() == ["2 semaines", "3 semaines"]
+    assert (result["periode_decompte_source"] == "cycle_semaines").all()
+
+
+def test_unconfirmed_cycle_anchor_requires_the_stated_n():
+    citation = (
+        "Dans le cadre d'un cycle de 2 semaines : entre la 71ème heure et la 78ème heure. "
+        "Dans le cadre d'un cycle de 3 semaines : entre la 106ème heure et la 117ème heure."
+    )
+    result = _treat(
+        _row(rang_debut=141, rang_fin=156, periode_decompte="trimestriel", citation_exacte=citation)
+    )
+    assert pd.isna(result.loc[0, "periode_decompte"])
+    assert result.loc[0, "periode_decompte_statut"] == "ambigu"
+
+
+def test_unconfirmed_au_dela_picks_the_closest_base():
+    citation = (
+        "Au-delà de 140 heures sur la période de référence de 4 semaines civiles. "
+        "Au-delà de 175 heures sur la période de référence de 5 semaines civiles."
+    )
+    result = _treat(
+        _row(
+            rang_debut=141,
+            volume_heures_debut=141,
+            periode_decompte="trimestriel",
+            citation_exacte=citation,
+        ),
+        _row(
+            rang_debut=176,
+            volume_heures_debut=176,
+            periode_decompte="trimestriel",
+            citation_exacte=citation,
+        ),
+    )
+    assert result["periode_decompte"].tolist() == ["4 semaines", "5 semaines"]
+    assert (result["periode_decompte_source"] == "cycle_semaines").all()
+
+
+def test_unconfirmed_mixed_cycles_keep_the_weekly_tiers_ambiguous():
+    citation = (
+        "Au-delà de 140 heures sur la période de référence de 4 semaines civiles. "
+        "Au-delà de 175 heures sur la période de référence de 5 semaines civiles. "
+        "Au-delà de 43 heures hebdomadaires. Au-delà de 44 heures hebdomadaires."
+    )
+    rows = [
+        _row(
+            rang_debut=rd,
+            volume_heures_debut=rd,
+            periode_decompte="trimestriel",
+            citation_exacte=citation,
+        )
+        for rd in (141, 176, 44, 45)
+    ]
+    result = _treat(*rows)
+    assert result["periode_decompte"].tolist() == ["4 semaines", "5 semaines", np.nan, np.nan]
+    assert result["periode_decompte_statut"].tolist() == ["corrige", "corrige", "ambigu", "ambigu"]
+
+
+def test_rappel_rows_keep_the_llm_trimestriel_value():
+    result = _treat(
+        _row(
+            rang_debut=141,
+            volume_heures_debut=141,
+            periode_decompte="trimestriel",
+            nature="rappel",
+            citation_exacte="Toutes les heures effectuées au-delà de 140 heures sont majorées.",
+        )
+    )
+    assert result.loc[0, "periode_decompte"] == "trimestriel"
+    assert result.loc[0, "periode_decompte_statut"] == "conserve"
+    assert result.loc[0, "periode_decompte_source"] == "llm"
+
+
+def test_journee_low_rank_tier_is_dropped():
+    result = _drop(
+        _row(
+            reference="T1",
+            rang_debut=8,
+            rang_fin=9,
+            citation_exacte="la 8ème et la 9ème heure de la journée sont majorées de 25 %",
+        ),
+        _row(reference="T2", rang_debut=36, citation_exacte="au-delà de 35 heures"),
+    )
+    assert result["reference"].tolist() == ["T2"]
+
+
+def test_journee_wording_out_of_range_is_kept():
+    result = _drop(
+        _row(
+            reference="T1",
+            rang_debut=30,
+            citation_exacte="les heures de la journée sont majorées de 25 %",
+        )
+    )
+    assert result["reference"].tolist() == ["T1"]
