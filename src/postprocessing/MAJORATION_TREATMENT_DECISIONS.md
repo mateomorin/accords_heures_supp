@@ -768,17 +768,19 @@ Bornes physiques : 14 h/sem × 4,33 = 61 (max volume mensuel) ; 63 (borne inf. R
 
 **Vocabulaire** : 7 nouvelles sources `vol_r1_*` … `vol_r6b_*` dans `periode_decompte_source` ; 2 nouvelles colonnes `est_rang` (bool) et `rang_type` (str) dans la sortie.
 
+**Patterns de mots période** : les patterns `PATTERN_ANNUAL_WORD`, `PATTERN_MONTHLY_WORD`, `PATTERN_WEEKLY_WORD` utilisent des tiges avec `\w*` pour matcher les formes fléchies (« mensualisées », « hebdomadaire », « annualisation ») et non seulement les formes canoniques. Ils sont utilisés uniquement dans `resolve_volume_queue`.
+
 ### Résultat (2018–2025)
 
-63 lignes sortent de la file (48 de la file totale, le reste étant des lignes déjà comptées dans d'autres sources) :
+80 lignes sortent de la file (60 de la file totale, le reste étant des lignes déjà comptées dans d'autres sources) :
 
 - **R1** : 17 lignes → `mensuel` (seuil mensuel, petit volume)
 - **R2** : 5 lignes → `annuel` (super-volume > 800 h, rangs annuels)
 - **R3** : 3 lignes → `annuel` (seuil ≥ 1500 h)
 - **R4** : 14 lignes → `annuel` (cité « annuel », vmax ≥ 63)
-- **R5** : 20 lignes → `mensuel` (cité « mensuel », vmax ≤ 61)
-- **R6a** : 4 lignes → `hebdomadaire` (cité hebdo, volume ≤ 24 h)
-- **R6b** : 0 ligne (les 5 lignes candidates sont déjà résolues par R1/R5)
+- **R5** : 21 lignes → `mensuel` (cité « mensuel/mensualisées », vmax ≤ 61)
+- **R6a** : 13 lignes → `hebdomadaire` (cité hebdo/semaine, volume ≤ 24 h)
+- **R6b** : 7 lignes → `hebdomadaire` (cité hebdo/semaine, 24 < vmax ≤ 50, rangs)
 
 Détection rang : 5 lignes flaggées — 3 `rang_mensuel` (T03324061302 « 161ème heure », T04422015361 « 184ème heure », T06225063824 « 188è heure »), 2 `rang_annuel` (T06621002386, T03025061360).
 
@@ -787,4 +789,4 @@ File de relecture par année, avant → après :
 | Année | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | Total |
 |---|---|---|---|---|---|---|---|---|---|
 | Avant | 15 | 34 | 37 | 44 | 40 | 31 | 41 | 36 | 278 |
-| Après | 11 | 33 | 34 | 30 | 37 | 28 | 29 | 28 | **230** |
+| Après | 11 | 26 | 34 | 30 | 35 | 27 | 28 | 27 | **218** |

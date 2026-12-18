@@ -72,9 +72,9 @@ PATTERN_ANNUAL_COUNT = (
     r"heures?\s+par\s+an|heures?\s+annuelles?|"
     r"(?:sur|dans)\s+l?\s*['\u2019]ann[ée]e(?!\s*\d{4})|['\u2019]ann[ée]e\s+civile|['\u2019]exercice)"
 )
-PATTERN_ANNUAL_WORD = r"(?i)\b(?:annuel|annuelle|annuelles|annuelisation|annualisation|ann[ée]e)\b"
-PATTERN_MONTHLY_WORD = r"(?i)\b(?:mensuel|mensuelle|mensuelles|mois)\b"
-PATTERN_WEEKLY_WORD = r"(?i)\b(?:hebdo|hebdomadair|semaine|semainal)\b"
+PATTERN_ANNUAL_WORD = r"(?i)\b(?:annuel\w*|ann[ée]e\w*)\b"
+PATTERN_MONTHLY_WORD = r"(?i)\b(?:mensuel\w*|mois)\b"
+PATTERN_WEEKLY_WORD = r"(?i)\b(?:hebdo\w*|semaine\w*|semainal\w*)\b"
 PATTERN_CONTINGENT_ANNUAL = r"(?i)\b(?:contingent|annuel|31\s+d[ée]cembre)\b"
 PATTERN_ORDINAL_HEURE = re.compile(r"\d+\s*[èe](?:re|m?e)?\s+heures?\s*(suppl\w*)?")
 PATTERN_NON_OVERTIME = (
