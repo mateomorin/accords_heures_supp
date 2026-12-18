@@ -1064,6 +1064,19 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     inferred.loc[annual_contingent_mask] = "annuel"
     source.loc[annual_contingent_mask] = "contingent_annuel"
 
+    # Unresolved copy with a known threshold: the tier sits within 10 hours
+    # of the threshold, so it belongs to the threshold's period.
+    copy_seuil_mask = (
+        undetermined
+        & inferred.isna()
+        & unresolved_copy
+        & df["seuil_declenchement"].notna()
+        & df["periode_seuil"].notna()
+        & (df["rang_debut"] - df["seuil_declenchement"]).le(10)
+    )
+    inferred.loc[copy_seuil_mask] = df["periode_seuil"][copy_seuil_mask]
+    source.loc[copy_seuil_mask] = "copie_seuil"
+
     has_llm = llm.notna()
     has_inferred = inferred.notna()
     status = pd.Series(None, index=df.index, dtype=object)
@@ -1074,7 +1087,14 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     trimestriel_unconfirmed = (llm == "trimestriel") & ~has_inferred
     status.loc[trimestriel_unconfirmed] = "ambigu"
     status.loc[trimestriel_unconfirmed & no_value] = "sans_valeur"
-    last_resort = text_mask | shared_mask | rappel_mask | annual_contingent_mask | tnc_resolved
+    last_resort = (
+        text_mask
+        | shared_mask
+        | rappel_mask
+        | annual_contingent_mask
+        | tnc_resolved
+        | copy_seuil_mask
+    )
     status.loc[conflicting_base & ~last_resort] = "ambigu"
     status.loc[unresolved_copy & ~last_resort] = "ambigu"
     status.loc[volume_hors_bande & ~last_resort] = "ambigu"

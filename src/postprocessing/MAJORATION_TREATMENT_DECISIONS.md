@@ -789,4 +789,12 @@ File de relecture par année, avant → après :
 | Année | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | Total |
 |---|---|---|---|---|---|---|---|---|---|
 | Avant | 15 | 34 | 37 | 44 | 40 | 31 | 41 | 36 | 278 |
-| Après | 11 | 26 | 34 | 30 | 35 | 27 | 28 | 27 | **218** |
+| Après | 11 | 21 | 29 | 25 | 30 | 22 | 23 | 18 | **179** |
+
+### Étape 23b — Copie indéterminée : imputation par seuil (approuvée le 2026-12-18)
+
+**Contexte** : 48 lignes `copie_indeterminee` — le LLM a mis le même nombre dans `rang` et `volume`, et aucune règle ne tranchait. L'analyse montre que 43/48 ont un `seuil_declenchement` renseigné, et que `rang_debut - seuil_declenchement ≤ 10` dans 39 cas : le palier est proche du seuil, donc il appartient à la période du seuil.
+
+**Règle** : `copie_indeterminee` & `seuil_declenchement.notna()` & `periode_seuil.notna()` & `(rang_debut - seuil_declenchement) ≤ 10` → imputer `periode_seuil`. Source : `copie_seuil`.
+
+**Résultat** : 39 lignes résolues (25 hebdo, 7 annuel, 6 mensuel, 1 contingent_annuel). Les 9 restantes ont soit diff > 10 (50, 70, 96), soit seuil NaN.
