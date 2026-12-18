@@ -737,3 +737,54 @@ File de relecture par année, avant → après :
 | Après | 15 | 34 | 37 | 44 | 40 | 31 | 41 | 36 | **278** |
 
 Les 47 lignes restantes (27 références) forment un résidu hétérogène : extractions par formule (« 8 × 4 » / « 8 × 5 », `T01718000083`, `T05419000914` — exclues par la contrainte sans formule), « bimestre » hors du vocabulaire des périodes (`T09422009265`, `T04523005575`), « 15 jours » (`T07524070223`), échelles multi-seuils (`T06724062240`/`T06724062243` — 6 lignes), base hors bandes (`T08122002127`, 350 h), pourcentage (`T04524061087`), 848 h avec « au mois le mois » dans un contexte non mensuel (`T03624060187`), et 17 autres références sans signal décisif (`A07520034375`, `T00624061236`, `T01422005444`/`T01422005445` (55 h), `T03324061950`, `T04725061071`, `T05625062824`, `T06018000059`, `T06322004382`, `T06719003175`, `T06922019833`, `T07523060069`, `T07524072425`, `T09223061908`, `T09424061666`, `T09524060967`, `T20A25060286`).
+
+## Étape 23 — Sortie de file des volumes non traités (approuvée le 2026-12-18)
+
+**Contexte** : la file de relecture (278 lignes après l'étape 22) contient 143 lignes de type `volume_non_traite` / `rang_copie` : des paliers à volume (compteur d'heures supp.) sans rang et sans valeur LLM, dont la période n'est lisible par aucune règle existante. L'analyse des 143 citations montre que la plupart portent un signal qui fixe la période : le seuil de déclenchement est mensuel ou annuel, la citation nomme explicitement la période (« mensuel », « annuel », « hebdomadaire »), ou le volume est physiquement incompatible avec une période autre que l'annuel (> 800 h).
+
+**Sémantique volume vs rang** : un *volume* est un compteur d'heures supplémentaires (démarrant à 1) ; un *rang* est un numéro d'heure dans la période (au-dessus de la base légale : 36+ hebdo, 152+ mensuel, 1608+ annuel). Un volume > 800 h est forcément un rang annuel (1607 h supp./an est physiquement impossible). Un volume hebdo > 24 h est un rang hebdo (numéro d'heure dans la semaine, zone supp. 36–48).
+
+**Décision** : nouvelle fonction `resolve_volume_queue`, appelée après `add_periode_decompte` et avant le drop RCC. Périmètre : lignes `ambigu` sans rang, avec volume, sans valeur LLM. Première règle qui matche l'emporte :
+
+| # | Condition | Période | Source |
+|---|---|---|---|
+| R1 | `periode_seuil=mensuel` & vmax≤61 & ~contingent/annuel/31déc | mensuel | `vol_r1_seuil_mensuel` |
+| R2 | vmax > 800 | annuel | `vol_r2_super_volume` |
+| R3 | `seuil_declenchement` ≥ 1500 | annuel | `vol_r3_seuil_annuel` |
+| R4 | cité « annuel/année/annualisation » & vmax ≥ 63 | annuel | `vol_r4_annuel_cite` |
+| R5 | cité « mensuel/mois » & vmax ≤ 61 | mensuel | `vol_r5_mensuel_cite` |
+| R6a | cité « hebdo/semaine » & vmax ≤ 24 | hebdomadaire | `vol_r6a_hebdo_volume` |
+| R6b | cité « hebdo/semaine » & 24 < vmax ≤ 50 | hebdomadaire | `vol_r6b_hebdo_rang` |
+
+Bornes physiques : 14 h/sem × 4,33 = 61 (max volume mensuel) ; 63 (borne inf. R4, gap 61–63 = zone morte) ; 24 (max volume hebdo) ; 50 (max rang hebdo) ; 152/208 (base/max mensuel) ; 1608 (base annuelle) ; 800 (seuil super-volume).
+
+**Détection rang** (flag `est_rang` + `rang_type`, ne change pas la période) :
+
+| Type | Condition |
+|---|---|
+| `rang_annuel` | vmin ≥ 1608 |
+| `rang_mensuel` | vmin ∈ [152, 208] **ET** `\d+[èe](re\|m?e)?\s+heures?` **SANS** `suppl` après |
+| `rang_hebdo` | vmin ∈ [36, 48] **ET** cité hebdo/semaine |
+
+**Vocabulaire** : 7 nouvelles sources `vol_r1_*` … `vol_r6b_*` dans `periode_decompte_source` ; 2 nouvelles colonnes `est_rang` (bool) et `rang_type` (str) dans la sortie.
+
+### Résultat (2018–2025)
+
+63 lignes sortent de la file (48 de la file totale, le reste étant des lignes déjà comptées dans d'autres sources) :
+
+- **R1** : 17 lignes → `mensuel` (seuil mensuel, petit volume)
+- **R2** : 5 lignes → `annuel` (super-volume > 800 h, rangs annuels)
+- **R3** : 3 lignes → `annuel` (seuil ≥ 1500 h)
+- **R4** : 14 lignes → `annuel` (cité « annuel », vmax ≥ 63)
+- **R5** : 20 lignes → `mensuel` (cité « mensuel », vmax ≤ 61)
+- **R6a** : 4 lignes → `hebdomadaire` (cité hebdo, volume ≤ 24 h)
+- **R6b** : 0 ligne (les 5 lignes candidates sont déjà résolues par R1/R5)
+
+Détection rang : 5 lignes flaggées — 3 `rang_mensuel` (T03324061302 « 161ème heure », T04422015361 « 184ème heure », T06225063824 « 188è heure »), 2 `rang_annuel` (T06621002386, T03025061360).
+
+File de relecture par année, avant → après :
+
+| Année | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| Avant | 15 | 34 | 37 | 44 | 40 | 31 | 41 | 36 | 278 |
+| Après | 11 | 33 | 34 | 30 | 37 | 28 | 29 | 28 | **230** |

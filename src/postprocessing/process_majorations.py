@@ -72,6 +72,11 @@ PATTERN_ANNUAL_COUNT = (
     r"heures?\s+par\s+an|heures?\s+annuelles?|"
     r"(?:sur|dans)\s+l?\s*['\u2019]ann[ée]e(?!\s*\d{4})|['\u2019]ann[ée]e\s+civile|['\u2019]exercice)"
 )
+PATTERN_ANNUAL_WORD = r"(?i)\b(?:annuel|annuelle|annuelles|annuelisation|annualisation|ann[ée]e)\b"
+PATTERN_MONTHLY_WORD = r"(?i)\b(?:mensuel|mensuelle|mensuelles|mois)\b"
+PATTERN_WEEKLY_WORD = r"(?i)\b(?:hebdo|hebdomadair|semaine|semainal)\b"
+PATTERN_CONTINGENT_ANNUAL = r"(?i)\b(?:contingent|annuel|31\s+d[ée]cembre)\b"
+PATTERN_ORDINAL_HEURE = re.compile(r"\d+\s*[èe](?:re|m?e)?\s+heures?\s*(suppl\w*)?")
 PATTERN_NON_OVERTIME = (
     r"(?i)(?:entre\s+\d{1,2}\s+h(?:eures?)?\s+et\s+\d{1,2}"
     r"|de\s+minuit\s+[àa]\s+\d{1,2}|\bminuit\b"
@@ -1104,6 +1109,134 @@ def add_periode_decompte(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def resolve_volume_queue(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Resolve the volume-only rows that remain in the re-reading queue.
+
+    These rows carry a volume (overtime-hour counter) but no rank and no LLM
+    period.  The period is inferred from the volume magnitude, the triggering
+    threshold, and period words in the citation.  A volume that is actually a
+    rank (hour number in the period) is flagged with ``est_rang`` and
+    ``rang_type``.
+
+    Rules (first match wins):
+      R1  seuil=mensuel, vmax<=61, no annual wording  -> mensuel
+      R2  vmax>800                                    -> annuel
+      R3  seuil>=1500                                 -> annuel
+      R4  annual word in citation, vmax>=63           -> annuel
+      R5  monthly word in citation, vmax<=61          -> mensuel
+      R6a weekly word in citation, vmax<=24           -> hebdomadaire
+      R6b weekly word in citation, 24<vmax<=50        -> hebdomadaire
+
+    Rank detection (flag, does not change the period):
+      rang_annuel   vmin>=1608
+      rang_mensuel  vmin in [152,208] + ordinal "Nème heure" (not "suppl.")
+      rang_hebdo    vmin in [36,48] + weekly word
+    """
+    df = df.copy()
+    queue = df["periode_decompte_statut"].eq("ambigu")
+    vol = (
+        queue
+        & df["rang_debut"].isna()
+        & df["rang_fin"].isna()
+        & (df["volume_heures_debut"].notna() | df["volume_heures_fin"].notna())
+    )
+    if not vol.any():
+        return df
+
+    idx = df.index[vol]
+    vol_max = df.loc[idx, ["volume_heures_debut", "volume_heures_fin"]].max(axis=1)
+    vol_min = df.loc[idx, ["volume_heures_debut", "volume_heures_fin"]].min(axis=1)
+    citations = df.loc[idx, "citation_exacte"].fillna("").map(_normalise_citation).astype(object)
+    seuil = df.loc[idx, "seuil_declenchement"]
+    per_seuil = df.loc[idx, "periode_seuil"]
+
+    has_annual = citations.str.contains(PATTERN_ANNUAL_WORD, regex=True)
+    has_monthly = citations.str.contains(PATTERN_MONTHLY_WORD, regex=True)
+    has_weekly = citations.str.contains(PATTERN_WEEKLY_WORD, regex=True)
+    has_contingent_annual = citations.str.contains(PATTERN_CONTINGENT_ANNUAL, regex=True)
+
+    # --- Period rules (first match wins) ---
+    r1 = per_seuil.eq("mensuel") & vol_max.le(61) & ~has_contingent_annual
+    r2 = vol_max.gt(800)
+    r3 = seuil.notna() & seuil.ge(1500)
+    r4 = has_annual & vol_max.ge(63)
+    r5 = has_monthly & vol_max.le(61)
+    r6a = has_weekly & vol_max.le(24)
+    r6b = has_weekly & vol_max.gt(24) & vol_max.le(50)
+
+    period = pd.Series(None, index=idx, dtype=object)
+    source = pd.Series(None, index=idx, dtype=object)
+
+    mask = r1
+    period[mask] = "mensuel"
+    source[mask] = "vol_r1_seuil_mensuel"
+
+    mask = r2 & period.isna()
+    period[mask] = "annuel"
+    source[mask] = "vol_r2_super_volume"
+
+    mask = r3 & period.isna()
+    period[mask] = "annuel"
+    source[mask] = "vol_r3_seuil_annuel"
+
+    mask = r4 & period.isna()
+    period[mask] = "annuel"
+    source[mask] = "vol_r4_annuel_cite"
+
+    mask = r5 & period.isna()
+    period[mask] = "mensuel"
+    source[mask] = "vol_r5_mensuel_cite"
+
+    mask = r6a & period.isna()
+    period[mask] = "hebdomadaire"
+    source[mask] = "vol_r6a_hebdo_volume"
+
+    mask = r6b & period.isna()
+    period[mask] = "hebdomadaire"
+    source[mask] = "vol_r6b_hebdo_rang"
+
+    # --- Rank detection (flag) ---
+    est_rang = pd.Series(False, index=idx)
+    rang_type = pd.Series(None, index=idx, dtype=object)
+
+    # rang_annuel: vmin >= 1608
+    m = vol_min.ge(1608)
+    est_rang[m] = True
+    rang_type[m] = "rang_annuel"
+
+    # rang_mensuel: vmin in [152, 208] + ordinal "Nème heure" (not "suppl.")
+    m = vol_min.between(152, 208)
+    if m.any():
+        ordinal_ok = citations[m].map(
+            lambda c: any(
+                mm.group(1) is None for mm in PATTERN_ORDINAL_HEURE.finditer(c.lower())
+            )
+        )
+        m2 = m.copy()
+        m2[m] = ordinal_ok
+        est_rang[m2] = True
+        rang_type[m2] = "rang_mensuel"
+
+    # rang_hebdo: vmin in [36, 48] + weekly word
+    m = vol_min.between(36, 48) & has_weekly
+    est_rang[m] = True
+    rang_type[m] = "rang_hebdo"
+
+    # --- Apply to df ---
+    resolved = period.notna()
+    if resolved.any():
+        df.loc[idx[resolved], "periode_decompte"] = period[resolved]
+        df.loc[idx[resolved], "periode_decompte_statut"] = "impute"
+        df.loc[idx[resolved], "periode_decompte_source"] = source[resolved]
+
+    if est_rang.any():
+        df.loc[idx[est_rang], "est_rang"] = True
+        df.loc[idx[est_rang], "rang_type"] = rang_type[est_rang]
+
+    return df
+
+
 def triage_volume1(df: pd.DataFrame) -> pd.DataFrame:
     """
     Triage the undetermined single-hour (1, ∞) volume rows.
@@ -1228,6 +1361,7 @@ def process_year(
     df = drop_non_overtime_premiums(df)
     df = normalize_majoration_units(df)
     df = add_periode_decompte(df)
+    df = resolve_volume_queue(df)
     if drop_rcc_only:
         df = drop_rcc_only_mentions(df, year=year, write_cache=write_llm_cache)
     df = triage_volume1(df)
